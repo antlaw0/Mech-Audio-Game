@@ -302,10 +302,6 @@ export function bindInput(
       input.lookDown = false
     } // end if lookDown
 
-    if (matchesBoundControl(event, 'jump')) {
-      input.jumpPending = false
-    } // end if jump
-
     if (matchesBoundControl(event, 'fire')) {
       input.fireHeld = false
     } // end if fire
@@ -313,10 +309,6 @@ export function bindInput(
     if (matchesBoundControl(event, 'melee')) {
       input.meleePending = false
     } // end if melee
-
-    if (matchesBoundControl(event, 'flightToggle')) {
-      input.flightTogglePending = false
-    } // end if flightToggle
 
     if (matchesBoundControl(event, 'sonarPing')) {
       input.sonarPingPending = false
