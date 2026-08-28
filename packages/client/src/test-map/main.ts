@@ -69,6 +69,8 @@ import { createGarageStore } from '../ui/garage/store.js'
 import { createUiAudioService, UiSound } from '../systems/audio/uiAudio.js'
 import { createThreeRenderSystem } from './three-render.js'
 import { createUpdateState, updateFrame } from './update.js'
+import { applyFlightEligibilityLoss } from './flight-control-state.js'
+import { consumeUpdateFrameInput } from './frame-input.js'
 import { createWorldMapOverlay } from './world-map-overlay.js'
 import {
   createWorldCollisionWorld,
@@ -5185,11 +5187,7 @@ function startTestMap(): void {
       } else if (attemptedFlightToggle) {
         announceBlockedAction('flight-offline', 'Cannot fly. Flight subsystem offline.')
       }
-      if (!isDebugFpsModeEnabled && (player.isFlying || player.flightState !== 'grounded' || (player.z ?? 0) > 0)) {
-        player.isFlying = false
-        player.flightState = 'grounded'
-        player.z = 0
-        syncTrackedPlayerPosition()
+      if (!isDebugFpsModeEnabled && applyFlightEligibilityLoss(player, updateState)) {
         announceBlockedAction('flight-grounded', 'Flight disabled. Returning to ground.')
         if (audio.isAudioStarted()) {
           audio.stopFlightLoop({ quickSpinDown: true })
@@ -9485,7 +9483,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       input.speakDestinationPending = false
     } // end if dash should lock out non-trajectory controls
 
-    const frameInput: InputState = { ...input } // end frame input snapshot
+    const frameInput = consumeUpdateFrameInput(input)
     input.pitchResetPending = false
     if (isDebugFpsModeEnabled) {
       frameInput.moveForward = false
