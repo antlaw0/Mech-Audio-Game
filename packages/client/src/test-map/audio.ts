@@ -787,7 +787,6 @@ export function createAudioController(): AudioController {
   let audioPaused = false
   let servoPlaying = false
   let servoWasPlayingBeforePause = false
-  let servoTimeBeforePause = 0
   let footstepWasPlayingBeforePause = false
   let footstepTimeBeforePause = 0
   let ambienceWasPlayingBeforePause = false
@@ -967,7 +966,7 @@ export function createAudioController(): AudioController {
     ambienceAudio.volume = ambienceBaseVolume * (1 - cityAmbienceMix)
     cityAmbienceAudio.volume = ambienceBaseVolume * cityAmbienceMix
     musicAudio.volume = AUDIO_CONFIG.player.musicVolume * masterVolume * musicVolume
-    servoAudio.volume = AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume
+    servoGain.gain.value = AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume
     footstepAudio.volume = 0.25 * masterVolume * footstepsVolume
     allTerrainStepAudios.forEach((audio) => {
       audio.volume = AUDIO_CONFIG.player.terrainStepVolume * masterVolume * footstepsVolume
@@ -1295,10 +1294,10 @@ export function createAudioController(): AudioController {
 
   const getMusicTrack = (): string => currentMusicTrackName
 
-  const servoAudio = new Audio('assets/sounds/servomotor.ogg')
-  servoAudio.preload = 'auto'
+  // A decoded Web Audio buffer loops without the media-element restart gap.
+  const servoGain = new Tone.Gain(AUDIO_CONFIG.player.servoVolume).toDestination()
+  const servoAudio = new Tone.Player('assets/sounds/servomotor.ogg').connect(servoGain)
   servoAudio.loop = true
-  servoAudio.volume = AUDIO_CONFIG.player.servoVolume
 
   const impactFallbackEmitter = createWorldEmitter(2.5, 220)
   const impactSynth = new Tone.MetalSynth({
@@ -1426,7 +1425,6 @@ export function createAudioController(): AudioController {
   let minigunLoadPromise: Promise<void> | null = null
   let minigunLoopMode: 'idle' | 'spooling' | 'sustain' = 'idle'
   let minigunStartLoopTimeoutId: number | null = null
-  const reloadClipDurationMsCache = new Map<string, number>()
   const reloadServoLoopFallbackPath = 'assets/sounds/servomotor.ogg'
   const reloadServoPlayerCache = new Map<string, Tone.Player>()
   const reloadServoGain = new Tone.Gain(0.001).toDestination()
@@ -1595,22 +1593,6 @@ export function createAudioController(): AudioController {
       return null
     }
   } // end function getOrCreateWeaponSoundPlayer
-
-  const getReloadClipDurationMs = async (soundPath: string): Promise<number> => {
-    const cachedDuration = reloadClipDurationMsCache.get(soundPath)
-    if (cachedDuration !== undefined) {
-      return cachedDuration
-    } // end if duration is cached
-
-    const player = await getOrCreateWeaponSoundPlayer(soundPath)
-    if (!player?.buffer.loaded) {
-      return 0
-    } // end if player buffer could not be loaded
-
-    const durationMs = Math.max(0, player.buffer.duration * 1000)
-    reloadClipDurationMsCache.set(soundPath, durationMs)
-    return durationMs
-  } // end function getReloadClipDurationMs
 
   const getOrCreateReloadServoPlayer = async (soundPath: string): Promise<Tone.Player | null> => {
     const cachedPlayer = reloadServoPlayerCache.get(soundPath)
@@ -2184,7 +2166,6 @@ export function createAudioController(): AudioController {
       if (!audioStarted) {
         await Tone.loaded()
         footstepAudio.muted = true
-        servoAudio.muted = true
         ambienceAudio.muted = true
         musicAudio.muted = true
         cityAmbienceAudio.muted = true
@@ -2194,9 +2175,6 @@ export function createAudioController(): AudioController {
         await footstepAudio.play().catch(() => undefined)
         footstepAudio.pause()
         footstepAudio.currentTime = 0
-        await servoAudio.play().catch(() => undefined)
-        servoAudio.pause()
-        servoAudio.currentTime = 0
         await ambienceAudio.play().catch(() => undefined)
         ambienceAudio.pause()
         ambienceAudio.currentTime = 0
@@ -2256,7 +2234,6 @@ export function createAudioController(): AudioController {
           energyStatusCrackleStarted = true
         } // end if energy crackle noise source not started
         footstepAudio.muted = false
-        servoAudio.muted = false
         ambienceAudio.muted = false
         musicAudio.muted = false
         cityAmbienceAudio.muted = false
@@ -2658,10 +2635,9 @@ export function createAudioController(): AudioController {
     audioPaused = true
     contextWasRunningBeforePause = isAudioContextRunning()
 
-    servoWasPlayingBeforePause = servoPlaying && !servoAudio.paused
-    servoTimeBeforePause = servoAudio.currentTime
+    servoWasPlayingBeforePause = servoPlaying && servoAudio.state === 'started'
     if (servoWasPlayingBeforePause) {
-      servoAudio.pause()
+      servoAudio.stop()
     } // end if servo was playing
     servoPlaying = false
 
@@ -2715,9 +2691,8 @@ export function createAudioController(): AudioController {
       } // end try/catch context resume
     } // end if context should resume
 
-    if (servoWasPlayingBeforePause) {
-      servoAudio.currentTime = servoTimeBeforePause
-      void servoAudio.play().catch(() => undefined)
+    if (servoWasPlayingBeforePause && servoAudio.loaded) {
+      servoAudio.start()
       servoPlaying = true
     } // end if servo should resume
 
@@ -2774,35 +2749,35 @@ export function createAudioController(): AudioController {
     flightBoostGain.gain.rampTo(0.9 + ((activeFlightLoopCount - 1) * 0.12), 0.22)
   } // end function startFlightLoop
 
-  const stopFlightLoop = (params?: FlightLoopStopParams): void => {
+  const stopFlightLoop = (_params?: FlightLoopStopParams): void => {
+    // Flight cutoff is immediate for controls, energy loss, overheating and subsystem failure.
+    // Do not delay shutdown or leave a separate synthetic propulsion rumble active.
     emitSemanticMovementEvent('thruster_stop')
     clearFlightSpinDownTimeout()
-    if (!isAnyFlightLoopPlaying()) {
-      return
-    } // end if no flight loop voice is active
-
-    if (params?.quickSpinDown) {
-      setActiveFlightPlaybackRate(0.62)
-      flightBoostFilter.frequency.rampTo(800, 0.12)
-      flightBoostDistortion.wet.rampTo(0.18, 0.09)
-      flightBoostGain.gain.rampTo(0.55, 0.14)
-      flightSpinDownTimeoutId = window.setTimeout(() => {
-        stopAllFlightLoopPlayers()
-        flightBoostFilter.frequency.rampTo(20000, 0.26)
-        flightBoostDistortion.wet.rampTo(0, 0.22)
-        flightBoostGain.gain.rampTo(1, 0.22)
-        flightSpinDownTimeoutId = null
-      }, 170)
-      return
-    } // end if quick spin-down requested
-
     stopAllFlightLoopPlayers()
+    flightMobilityGain.gain.cancelScheduledValues(Tone.now())
+    flightMobilityGain.gain.value = 0
+    flightBoostGain.gain.cancelScheduledValues(Tone.now())
+    flightBoostGain.gain.value = 1
+    flightBoostFilter.frequency.cancelScheduledValues(Tone.now())
+    flightBoostFilter.frequency.value = 20000
+    flightBoostDistortion.wet.cancelScheduledValues(Tone.now())
+    flightBoostDistortion.wet.value = 0
   } // end function stopFlightLoop
 
   const updateFlightLoopAudio = (params: FlightLoopUpdateParams): void => {
     if (!audioStarted || audioPaused || !isAudioContextRunning()) {
       return
     } // end if audio graph is inactive
+
+    // After rotor cut, leave the brief shutdown entirely to stopFlightLoop.
+    // Per-frame updates during descent must not restart a stopped rotor voice.
+    if (params.flightState !== 'ascending' && params.flightState !== 'airborne') {
+      if (isAnyFlightLoopPlaying()) {
+        stopFlightLoop()
+      } // end if a rotor or jet is still playing after flight cutoff
+      return
+    } // end if flight propulsion is not engaged
 
     if (!isAnyFlightLoopPlaying()) {
       return
@@ -2818,7 +2793,7 @@ export function createAudioController(): AudioController {
     setActiveFlightLoopCount(rotorCount, true)
 
     const normalizedSpeed = clamp(params.normalizedSpeed, 0, 1)
-    const spinProgress = clamp(params.spinProgress ?? (params.flightState === 'grounded' ? 0 : 1), 0, 1)
+    const spinProgress = clamp(params.spinProgress ?? 1, 0, 1)
     const spinUpSeconds = Math.max(0.4, params.spinUpSeconds ?? lastFlightSpinUpSeconds)
     lastFlightSpinUpSeconds = spinUpSeconds
 
@@ -3558,7 +3533,7 @@ export function createAudioController(): AudioController {
       return
     } // end if reload timeline is empty
 
-    const clipEvents: Array<{ soundPath: string; startMs: number }> = []
+    const clipEvents: Array<{ player: Tone.Player; startMs: number }> = []
     let cursorMs = 0
     for (const segment of definition.timeline) {
       if (segment.type === 'pause') {
@@ -3566,8 +3541,16 @@ export function createAudioController(): AudioController {
         continue
       } // end if segment is pause
 
-      const durationMs = await getReloadClipDurationMs(segment.soundPath)
-      clipEvents.push({ soundPath: segment.soundPath, startMs: cursorMs })
+      // Use the exact decoded clip whose duration controls this reload.
+      // Sending it through fireGunshot would lazy-load another voice pool,
+      // potentially playing the clip after its scheduled timeline position.
+      const clipPlayer = await getOrCreateWeaponSoundPlayer(segment.soundPath)
+      const durationMs = clipPlayer?.buffer.loaded
+        ? Math.max(0, clipPlayer.buffer.duration * 1000)
+        : 0
+      if (clipPlayer?.loaded) {
+        clipEvents.push({ player: clipPlayer, startMs: cursorMs })
+      } // end if the reload clip is ready
       cursorMs += durationMs
     } // end for each timeline segment
 
@@ -3600,7 +3583,9 @@ export function createAudioController(): AudioController {
     const scheduledTimers: number[] = []
     for (const clipEvent of clipEvents) {
       const timerId = window.setTimeout(() => {
-        fireGunshot(clipEvent.soundPath)
+        if (audioStarted && !audioPaused && isAudioContextRunning()) {
+          retriggerLoadedPlayer(clipEvent.player)
+        } // end if reload audio can be played
       }, Math.max(0, clipEvent.startMs))
       scheduledTimers.push(timerId)
     } // end for each reload clip event
@@ -4591,23 +4576,24 @@ export function createAudioController(): AudioController {
   }
 
   const startServo = (): void => {
-    if (audioPaused || servoPlaying) {
+    if (audioPaused || !audioStarted || !servoAudio.loaded) {
       return
-    } // end if servo already playing
+    } // end if servo audio cannot start
 
+    if (servoAudio.state === 'started') {
+      servoPlaying = true
+      return
+    } // end if the decoded loop is already active
+
+    servoAudio.start()
     servoPlaying = true
-    servoAudio.currentTime = 0
-    void servoAudio.play().catch(() => undefined)
   } // end function startServo
 
   const stopServo = (): void => {
-    if (!servoPlaying) {
-      return
-    } // end if servo not playing
-
+    if (servoAudio.state === 'started') {
+      servoAudio.stop()
+    } // end if the servo loop was running
     servoPlaying = false
-    servoAudio.pause()
-    servoAudio.currentTime = 0
   } // end function stopServo
 
   const playFootstep = (terrainLayer: FootstepTerrainLayer = 'default'): void => {
@@ -5237,7 +5223,7 @@ export function createAudioController(): AudioController {
     playProjectileNearMiss,
     isAudioStarted: () => audioStarted,
     getAudioContextState,
-    isServoPlaying: () => servoPlaying,
+    isServoPlaying: () => servoPlaying && servoAudio.state === 'started',
     toggleCategory,
     setCategoryEnabled,
     getCategoryEnabled,
