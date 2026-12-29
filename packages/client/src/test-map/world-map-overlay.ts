@@ -2,8 +2,7 @@ import type { NavigationPoi } from './scene-layout.js'
 import type { EnemyRender, Player, SpriteObject, CombatEnemyRender } from './types.js'
 
 interface WorldMapOverlayCreateArgs {
-  mapData: Uint8Array
-  sprites: SpriteObject[]
+  preview: () => { mapData: Uint8Array, sprites: SpriteObject[] } // end preview type
   pois: NavigationPoi[]
   mapWidth: number
   mapHeight: number
@@ -54,7 +53,7 @@ function drawArrow(
 } // end function drawArrow
 
 export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMapOverlaySystem {
-  const { mapData, sprites, pois, mapWidth, mapHeight } = args
+  const { pois, mapWidth, mapHeight } = args
 
   const canvas = document.createElement('canvas')
   canvas.setAttribute('aria-hidden', 'true')
@@ -74,37 +73,43 @@ export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMap
     throw new Error('Expected world map overlay canvas context.')
   } // end if canvas context missing
 
-  const staticLayer = document.createElement('canvas')
-  staticLayer.width = mapWidth
-  staticLayer.height = mapHeight
-  const staticContext = staticLayer.getContext('2d')
-  if (!staticContext) {
-    throw new Error('Expected static world map canvas context.')
-  } // end if static context missing
+  let overview: HTMLCanvasElement | undefined
+  const createOverview = (): HTMLCanvasElement => {
+    const { mapData, sprites } = args.preview()
+    const staticLayer = document.createElement('canvas')
+    staticLayer.width = mapWidth
+    staticLayer.height = mapHeight
+    const staticContext = staticLayer.getContext('2d')
+    if (!staticContext) {
+      throw new Error('Expected static world map canvas context.')
+    } // end if static context missing
 
-  const imageData = staticContext.createImageData(mapWidth, mapHeight)
-  for (let index = 0; index < mapData.length; index += 1) {
-    const pixelIndex = index * 4
-    const isWall = mapData[index] !== 0
-    const shade = isWall ? 40 : 0
-    imageData.data[pixelIndex] = shade
-    imageData.data[pixelIndex + 1] = shade
-    imageData.data[pixelIndex + 2] = shade
-    imageData.data[pixelIndex + 3] = 255
-  } // end for each world cell
-  staticContext.putImageData(imageData, 0, 0)
+    const imageData = staticContext.createImageData(mapWidth, mapHeight)
+    for (let index = 0; index < mapData.length; index += 1) {
+      const pixelIndex = index * 4
+      const isWall = mapData[index] !== 0
+      const shade = isWall ? 40 : 0
+      imageData.data[pixelIndex] = shade
+      imageData.data[pixelIndex + 1] = shade
+      imageData.data[pixelIndex + 2] = shade
+      imageData.data[pixelIndex + 3] = 255
+    } // end for each world cell
+    staticContext.putImageData(imageData, 0, 0)
 
-  for (const sprite of sprites) {
-    const radius = Math.max(1.2, sprite.radius * 2.8)
-    staticContext.fillStyle = sprite.type === 'tree'
-      ? 'rgba(42, 123, 68, 0.88)'
-      : sprite.type === 'rock'
-        ? 'rgba(128, 132, 142, 0.9)'
-        : 'rgba(218, 200, 128, 0.96)'
-    staticContext.beginPath()
-    staticContext.arc(sprite.x, sprite.y, radius, 0, Math.PI * 2)
-    staticContext.fill()
-  } // end for each sprite
+    for (const sprite of sprites) {
+      const radius = Math.max(1.2, sprite.radius * 2.8)
+      staticContext.fillStyle = sprite.type === 'tree'
+        ? 'rgba(42, 123, 68, 0.88)'
+        : sprite.type === 'rock'
+          ? 'rgba(128, 132, 142, 0.9)'
+          : 'rgba(218, 200, 128, 0.96)'
+      staticContext.beginPath()
+      staticContext.arc(sprite.x, sprite.y, radius, 0, Math.PI * 2)
+      staticContext.fill()
+    } // end for each sprite
+
+    return staticLayer
+  } // end createOverview
 
   let isVisible = false
 
@@ -162,7 +167,8 @@ export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMap
     const top = (cssHeight - worldPixelHeight) * 0.5
 
     context.imageSmoothingEnabled = false
-    context.drawImage(staticLayer, left, top, worldPixelWidth, worldPixelHeight)
+    overview ??= createOverview()
+    context.drawImage(overview, left, top, worldPixelWidth, worldPixelHeight)
     context.imageSmoothingEnabled = true
 
     context.strokeStyle = '#1f1f1f'

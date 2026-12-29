@@ -5,7 +5,7 @@ import {
   defineComponent,
   defineQuery,
   hasComponent,
-  removeEntity,
+  Not, removeComponent, removeEntity,
   Types,
   type IWorld
 } from 'bitecs'
@@ -199,6 +199,9 @@ const MissileStats = defineComponent({
   detonated: Types.ui8
 })
 
+const Sleeping = defineComponent()
+const LocalCombat = defineQuery([Position, Facing, Meta, Not(Sleeping)])
+const LocalTanks = defineQuery([Position, Facing, Meta, Health, Behavior, EnemyProfile, Not(Sleeping)])
 const CombatQuery = defineQuery([Position, Facing, Meta])
 const TankQuery = defineQuery([Position, Facing, Meta, Health, Behavior, EnemyProfile])
 
@@ -226,6 +229,10 @@ interface MissileTargetVelocityState {
 }
 
 type CombatEcsWorld = IWorld & {
+  sleeping: Map<string, number[]>
+  sleepingCount: number
+  observer: string
+  pursuit: Map<number, number>
   customConfigs: Map<number, EnemyDefinitionConfig>
   missileExplosionSounds: Map<number, string[]>
   missileTrails: Map<number, TrailPoint[]>
@@ -285,7 +292,7 @@ function addEnemy(world: CombatEcsWorld, x: number, y: number, radius = 0.33): v
   assignEnemyCallsign(world, enemy, 'enemy')
 } // end function addEnemy
 
-function addTank(world: CombatEcsWorld, x: number, y: number, enemyId: EnemyId = 'tank'): void {
+function addTank(world: CombatEcsWorld, x: number, y: number, enemyId: EnemyId = 'tank'): number {
   const definition = getEnemyDefinition(enemyId)
 
   const tank = addEntity(world)
@@ -321,6 +328,7 @@ function addTank(world: CombatEcsWorld, x: number, y: number, enemyId: EnemyId =
   TankExplosion.timeRemaining[tank] = 0
   TankExplosion.maxDuration[tank] = 0.7
   assignEnemyCallsign(world, tank, enemyId)
+  return tank
 } // end function addTank
 
 function spawnTankProjectile(
@@ -433,6 +441,10 @@ function chooseAutomaticBurstRoundCount(definition: EnemyDefinitionConfig): numb
 
 export function createCombatEcsWorld(): CombatEcsWorld {
   const world = createWorld() as CombatEcsWorld
+  world.sleeping = new Map()
+  world.sleepingCount = 0
+  world.observer = ''
+  world.pursuit = new Map()
   world.customConfigs = new Map()
   world.missileExplosionSounds = new Map()
   world.missileTrails = new Map()
@@ -480,7 +492,7 @@ function canSpawnTankAt(
     return false
   } // end if outside organic spawn distance band
 
-  const tankEntities = TankQuery(world)
+  const tankEntities = LocalTanks(world)
   for (const tank of tankEntities) {
     if ((Meta.alive[tank] ?? 0) !== 1) {
       continue
@@ -504,7 +516,7 @@ function canSpawnTankAt(
 function getActiveEnemyCounts(world: CombatEcsWorld): { total: number; airborne: number } {
   let total = 0
   let airborne = 0
-  const tankEntities = TankQuery(world)
+  const tankEntities = LocalTanks(world)
 
   for (const tank of tankEntities) {
     if ((Meta.alive[tank] ?? 0) !== 1) {
@@ -597,6 +609,17 @@ export function spawnRandomTank(world: CombatEcsWorld, collisionWorld: WorldColl
   return false
 } // end function spawnRandomTank
 
+export function spawnEncounter(world: CombatEcsWorld, collision: WorldCollisionWorld, player: Player,
+  entry: import('./population.js').Encounter): boolean {
+  const counts = getActiveEnemyCounts(world)
+  const definition = getEnemyDefinition(entry.type)
+  // Leave headroom for returning pursuers, scripted enemies and manual spawns.
+  if (counts.total >= 12 || (definition.airborne && counts.airborne >= 3)) return false
+  if (!canSpawnTankAt(world, collision, entry.x, entry.y, player, definition.collisionRadius, true)) return false
+  addTank(world, entry.x, entry.y, entry.type)
+  return true
+} // end spawnEncounter
+
 export function spawnEnemyAtPosition(world: CombatEcsWorld, x: number, y: number, enemyId: EnemyId = 'tank'): void {
   addTank(world, x, y, enemyId)
 } // end function spawnEnemyAtPosition
@@ -650,7 +673,7 @@ export function spawnEnemyConfigCloseInFront(world: CombatEcsWorld, collisionWor
   return false
 } // end function spawnEnemyConfigCloseInFront
 
-function addTankFromConfig(world: CombatEcsWorld, x: number, y: number, config: EnemyDefinitionConfig): void {
+function addTankFromConfig(world: CombatEcsWorld, x: number, y: number, config: EnemyDefinitionConfig): number {
   const tank = addEntity(world)
   addComponent(world, Position, tank)
   addComponent(world, Facing, tank)
@@ -684,6 +707,7 @@ function addTankFromConfig(world: CombatEcsWorld, x: number, y: number, config: 
   TankExplosion.maxDuration[tank] = 0.7
   world.customConfigs.set(tank, config)
   assignEnemyCallsign(world, tank, config.id)
+  return tank
 } // end function addTankFromConfig
 
 export function spawnRandomEnemy(world: CombatEcsWorld, collisionWorld: WorldCollisionWorld, player: Player, enemyId: EnemyId = 'tank'): boolean {
@@ -1167,6 +1191,7 @@ export function applyDirectHitscanDamage(
     return null
   } // end if entity is already dead
 
+  if (hasComponent(world, Sleeping, entity)) return null
   const targetX = getNumber(Position.x, entity)
   const targetY = getNumber(Position.y, entity)
   if (targetX === null || targetY === null) {
@@ -1355,7 +1380,7 @@ export function performPlayerMeleeAttack(
 ): number {
   let hits = 0
 
-  for (const tank of TankQuery(world)) {
+  for (const tank of LocalTanks(world)) {
     if ((Meta.alive[tank] ?? 0) !== 1) {
       continue
     } // end if tank already dead
@@ -1386,6 +1411,41 @@ export function performPlayerMeleeAttack(
   return hits
 } // end function performPlayerMeleeAttack
 
+// Keep component storage and IDs intact. Only revisit sleeping buckets on a boundary crossing.
+export function streamEnemies(world: CombatEcsWorld, player: Player, size: number, radius: number): void {
+  const cx = Math.floor(player.x / size)
+  const cy = Math.floor(player.y / size)
+  const observer = cx + ',' + cy
+  if (world.observer !== observer) {
+    world.observer = observer
+    for (let y = cy - radius; y <= cy + radius; y++) {
+      for (let x = cx - radius; x <= cx + radius; x++) {
+        const key = x + ',' + y
+        const bucket = world.sleeping.get(key)
+        if (!bucket) continue
+        for (const id of bucket) removeComponent(world, Sleeping, id)
+        world.sleepingCount -= bucket.length
+        world.sleeping.delete(key)
+      } // end columns
+    } // end rows
+  } // end wake
+  for (const id of LocalCombat(world)) {
+    if (Meta.kind[id] !== KIND_TANK && Meta.kind[id] !== KIND_ENEMY) continue
+    if (!Meta.alive[id]) continue
+    const x = Math.floor(Position.x[id]! / size)
+    const y = Math.floor(Position.y[id]! / size)
+    if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) <= radius) continue
+    const key = x + ',' + y
+    const bucket = world.sleeping.get(key) ?? []
+    bucket.push(id)
+    world.sleeping.set(key, bucket)
+    world.sleepingCount++
+    world.pursuit.delete(id)
+    world.missileTargetVelocityById.delete(id)
+    addComponent(world, Sleeping, id)
+  } // end park
+} // end streamEnemies
+
 export function stepCombatEcsWorld(
   world: CombatEcsWorld,
   collisionWorld: WorldCollisionWorld,
@@ -1398,12 +1458,12 @@ export function stepCombatEcsWorld(
   player.maxHp = Math.max(1, player.maxHp ?? 100)
   player.hp = Math.max(0, Math.min(player.maxHp, player.hp ?? player.maxHp))
 
-  const allEntities = CombatQuery(world)
+  const allEntities = LocalCombat(world)
   let impactFrameCount = 0
   const IMPACT_STAGGER_SECONDS = 0.001
   const incomingProjectileAudioStates: IncomingProjectileAudioState[] = []
   const missileThreatSamples: MissileThreatSample[] = []
-  const tankEntities = TankQuery(world)
+  const tankEntities = LocalTanks(world)
   const safeDeltaSeconds = Math.max(0.0001, deltaSeconds)
 
   const updateTargetVelocitySample = (targetId: number, worldX: number, worldY: number, worldZ: number): void => {
@@ -1460,9 +1520,14 @@ export function stepCombatEcsWorld(
       continue
     } // end if tank invalid
 
-    if (options?.shouldSimulateTank && !options.shouldSimulateTank(tankX, tankY)) {
+    const distanceToPlayer = Math.hypot(tankX - player.x, tankY - player.y)
+    const memory = world.pursuit.get(tank) ?? 0
+    const pursuing = memory > 0 && distanceToPlayer <= 120 && tankHp > 0
+    if (!pursuing && memory) world.pursuit.delete(tank)
+    if (tankHp > 0 && !pursuing && options?.shouldSimulateTank && !options.shouldSimulateTank(tankX, tankY)) {
+      Behavior.isMoving[tank] = 0
       continue
-    } // end if tank chunk is not active this frame
+    } // end idle outer ring
 
     if (tankHp <= 0) {
       const timeLeft = TankExplosion.timeRemaining[tank] ?? 0
@@ -1491,7 +1556,6 @@ export function stepCombatEcsWorld(
       continue
     } // end if behavior missing
 
-    const distanceToPlayer = Math.hypot(tankX - player.x, tankY - player.y)
     const meleeDefinition = enemyDefinition.melee
     let simulationStepSeconds = deltaSeconds
     let accumulatedLodSeconds = lodAccumulator + deltaSeconds
@@ -1520,7 +1584,8 @@ export function stepCombatEcsWorld(
 
     // --- Tank movement ---
     const directionToPlayer = Math.atan2(player.y - tankY, player.x - tankX)
-    let targetMovementAngle = meleeDefinition
+    const closing = pursuing && !meleeDefinition && distanceToPlayer > enemyDefinition.behavior.preferredEngageRange * 0.8
+    let targetMovementAngle = meleeDefinition || closing
       ? directionToPlayer
       : movementAngle
     const meleeCooldownRemaining = meleeDefinition
@@ -1581,7 +1646,8 @@ export function stepCombatEcsWorld(
       Behavior.movementTimer[tank] = movementTimer + simulationStepSeconds
 
       // Retarget movement heading using enemy behavior settings.
-      if (!meleeDefinition && movementTimer > enemyDefinition.behavior.retargetIntervalSeconds) {
+      if (closing) Behavior.movementAngle[tank] = directionToPlayer
+      if (!closing && !meleeDefinition && movementTimer > enemyDefinition.behavior.retargetIntervalSeconds) {
         Behavior.movementAngle[tank] = Math.random() * Math.PI * 2
         Behavior.movementTimer[tank] = 0
       } // end if time to change direction
@@ -1604,6 +1670,12 @@ export function stepCombatEcsWorld(
           { x: player.x, y: player.y, z: (player.z ?? 0) + PLAYER_HEIGHT }
         )
       : false
+    // Acquire by sight. Brief cover does not break contact, but escape is possible.
+    if (options?.shouldSimulateTank && !isStationary) {
+      if (hasLos && (distanceToPlayer <= 48 || pursuing)) world.pursuit.set(tank, 8)
+      else if (pursuing && memory > simulationStepSeconds) world.pursuit.set(tank, memory - simulationStepSeconds)
+      else world.pursuit.delete(tank)
+    } // end pursuit memory
     const canShootByLos = enemyDefinition.behavior.lineOfSightRequiredToShoot ? hasLos : true
     const threatDelaySeconds = enemyDefinition.threatDelaySeconds
 
@@ -2283,12 +2355,14 @@ export function stepCombatEcsWorld(
   for (const entity of allEntities) {
     if ((Meta.alive[entity] ?? 0) !== 1) {
       const kind = Meta.kind[entity] ?? 0
+      world.pursuit.delete(entity)
       if (kind === KIND_TANK) {
         const timeRemaining = TankExplosion.timeRemaining[entity] ?? 0
         if (timeRemaining > 0) {
           continue
         } // end if waiting for explosion animation to finish
       } // end if tank entity
+      world.missileTargetVelocityById.delete(entity)
       world.customConfigs.delete(entity)
       world.missileExplosionSounds.delete(entity)
       world.missileTrails.delete(entity)
@@ -2299,7 +2373,7 @@ export function stepCombatEcsWorld(
   } // end for cleanup
 } // end function stepCombatEcsWorld
 
-export function getCombatRenderState(world: CombatEcsWorld): {
+export function getCombatRenderState(world: CombatEcsWorld, localOnly = false): {
   bullets: Bullet[]
   enemies: EnemyRender[]
   tanks: CombatEnemyRender[]
@@ -2309,8 +2383,8 @@ export function getCombatRenderState(world: CombatEcsWorld): {
   const enemies: EnemyRender[] = []
   const tanks: CombatEnemyRender[] = []
   const missileExplosions: MissileExplosionRender[] = []
-  const allEntities = CombatQuery(world)
-  const tankEntities = TankQuery(world)
+  const allEntities = localOnly ? LocalCombat(world) : CombatQuery(world)
+  const tankEntities = localOnly ? LocalTanks(world) : TankQuery(world)
 
   for (const entity of allEntities) {
     if ((Meta.alive[entity] ?? 0) !== 1) {
@@ -2403,8 +2477,9 @@ export function getCombatRenderState(world: CombatEcsWorld): {
     } // end if missing tank render data
 
     const profile = getEnemyDefinitionFromNumericId(EnemyProfile.id[tank] ?? ENEMY_NUMERIC_ID.tank)
-    const velocityX = isMoving ? Math.cos(movementAngle) * profile.movementSpeed : 0
-    const velocityY = isMoving ? Math.sin(movementAngle) * profile.movementSpeed : 0
+    const movingNow = isMoving && !hasComponent(world, Sleeping, tank)
+    const velocityX = movingNow ? Math.cos(movementAngle) * profile.movementSpeed : 0
+    const velocityY = movingNow ? Math.sin(movementAngle) * profile.movementSpeed : 0
     const customSounds = world.customConfigs.get(tank)?.sounds
 
     tanks.push({
@@ -2460,11 +2535,11 @@ export function getCombatEntityCounts(world: CombatEcsWorld): {
   projectiles: number
   total: number
 } {
-  let enemies = 0
+  let enemies = world.sleepingCount
   let projectiles = 0
-  let total = 0
+  let total = enemies
 
-  const allEntities = CombatQuery(world)
+  const allEntities = LocalCombat(world)
   for (const entity of allEntities) {
     if ((Meta.alive[entity] ?? 0) !== 1) {
       continue
@@ -2505,8 +2580,73 @@ export function clearCombatEntities(world: CombatEcsWorld): number {
     removed += 1
   } // end for each entity
 
+  world.sleeping.clear()
+  world.sleepingCount = 0
+  world.pursuit.clear()
+  world.missileTargetVelocityById.clear()
   world.enemyCallsignReservationsByArchetype.clear()
   world.enemyCallsignNextIndexByArchetype.clear()
 
   return removed
 } // end function clearCombatEntities
+
+
+// Save persistent components only. ECS indices, projectiles and transient audio are session-local.
+type Population = ReturnType<typeof import('./population.js').createPopulation>
+const behaviorFields = ['movementAngle', 'movementTimer', 'cannonFireCooldown', 'attackWindupSeconds',
+  'burstShotsRemaining', 'burstShotTimerSeconds', 'isMoving', 'lodAccumulatorSeconds'] as const
+
+export function captureEncounters(world: CombatEcsWorld, population: Population) {
+  const enemies = []
+  for (const id of TankQuery(world)) {
+    if (!Meta.alive[id] || Health.hp[id]! <= 0) continue
+    const type = getEnemyDefinitionFromNumericId(EnemyProfile.id[id]!).id
+    enemies.push({
+      type, callsign: world.enemyCallsignByEntity.get(id)!, custom: world.customConfigs.get(id),
+      x: Position.x[id]!, y: Position.y[id]!, height: Flight.height[id]!, angle: Facing.angle[id]!,
+      hp: Health.hp[id]!, pursuit: world.pursuit.get(id) ?? 0,
+      behavior: behaviorFields.map(field => Behavior[field][id]!)
+    }) // end enemy
+  } // end live enemies
+  return { version: 1, enemies, spent: population.snapshot() } // end snapshot
+} // end captureEncounters
+
+export function restoreEncounters(world: CombatEcsWorld, population: Population,
+  saved: ReturnType<typeof captureEncounters>): boolean {
+  // Validate the complete record before replacing the starter group or consuming slots.
+  if (!saved || saved.version !== 1 || !Array.isArray(saved.enemies) || saved.enemies.length > 10000 ||
+    !Array.isArray(saved.spent) || !saved.spent.every(key => typeof key === 'string' && /^[0-9]+,[0-9]+\/[0-2]$/.test(key))) return false
+  const names = new Set<string>()
+  for (const e of saved.enemies) {
+    if (!e || typeof e.type !== 'string' || !Object.prototype.hasOwnProperty.call(ENEMY_NUMERIC_ID, e.type) ||
+      typeof e.callsign !== 'string' || !e.callsign || names.has(e.type + ':' + e.callsign) ||
+      ![e.x, e.y, e.height, e.angle, e.hp, e.pursuit].every(Number.isFinite) ||
+      e.x < 0 || e.x >= MAP_WIDTH || e.y < 0 || e.y >= MAP_HEIGHT || e.height < 0 ||
+      !Number.isInteger(e.hp) || e.hp <= 0 || e.hp > 32767 || e.pursuit < 0 || e.pursuit > 8 ||
+      !Array.isArray(e.behavior) || e.behavior.length !== behaviorFields.length || !e.behavior.every(Number.isFinite)) return false
+    const c = e.custom
+    if (c !== undefined && (!c || c.id !== e.type || !c.behavior || !c.sounds ||
+      ![c.maxHp, c.collisionRadius, c.movementSpeed, c.projectileSpeed, c.shotDamage, c.fireRateSeconds,
+        c.threatDelaySeconds, c.projectileMaxDistance, c.behavior.retargetIntervalSeconds,
+        c.behavior.preferredEngageRange].every(Number.isFinite) ||
+      (c.automaticFire && !Array.isArray(c.automaticFire.burstRoundCounts)))) return false
+    names.add(e.type + ':' + e.callsign)
+  } // end validation
+
+  clearCombatEntities(world)
+  population.restore(saved.spent)
+  world.observer = ''
+  for (const e of saved.enemies) {
+    const id = e.custom ? addTankFromConfig(world, e.x, e.y, e.custom) : addTank(world, e.x, e.y, e.type)
+    Health.hp[id] = e.hp
+    Flight.height[id] = e.height
+    Facing.angle[id] = e.angle
+    behaviorFields.forEach((field, index) => {
+      Behavior[field][id] = e.behavior[index]!
+    }) // end behavior
+    if (e.pursuit > 0) world.pursuit.set(id, e.pursuit)
+    world.enemyCallsignByEntity.set(id, e.callsign)
+    world.enemyCallsignReservationsByArchetype.get(e.type)!.add(e.callsign)
+  } // end reconstruction
+  return true
+} // end restoreEncounters

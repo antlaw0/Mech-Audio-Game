@@ -1,4 +1,5 @@
-import { getCell } from './map-data.js'
+import type { TerrainCache } from './terrain-cache.js'
+import type { TerrainChunk } from './scene-layout.js'
 import type { SpriteObject } from './types.js'
 import { getChunkDistance, toChunkCoordinate, toChunkKey } from './chunk-coordinates.js'
 
@@ -18,6 +19,10 @@ export interface WorldStreamingDiagnostics {
   activeChunkCount: number
   dormantChunkCount: number
   unloadedChunkCount: number
+  resources: {
+    resident: number, limit: number, prefetch: number, pending: number, retiring: number,
+    installed: number, evicted: number, peakMs: number
+  } // end resources
   frameTransitions: number
   frameActivationMs: number
   frameCounters: {
@@ -35,14 +40,13 @@ export interface WorldStreamingDiagnostics {
   }
 }
 
-interface WorldChunkRecord {
-  key: string
-  chunkX: number
-  chunkY: number
-  wallCount: number
-  decorCount: number
-  state: WorldChunkState
-}
+interface TerrainHooks {
+  cache: TerrainCache
+  install: (chunk: TerrainChunk) => void
+  remove: (key: string) => void
+  visible: (active: string[], dormant: string[]) => void
+  budgetMs: number
+} // end TerrainHooks
 
 interface MutableFrameCounters {
   simulatedAiCount: number
@@ -61,8 +65,9 @@ interface MutablePipelineCounters {
 
 export interface WorldStreamingManager {
   beginFrame: () => void
-  update: (playerX: number, playerY: number) => void
+  update: (playerX: number, playerY: number) => boolean
   getChunkStateAt: (x: number, y: number) => WorldChunkState
+  isInSimulationRange: (x: number, y: number) => boolean
   isPositionActive: (x: number, y: number) => boolean
   getActiveChunkKeys: () => string[]
   getDormantChunkKeys: () => string[]
@@ -84,73 +89,10 @@ const DEFAULT_DORMANT_RADIUS_CHUNKS = 4
 const DEFAULT_MAX_ACTIVATIONS_PER_FRAME = 2
 const DEFAULT_MAX_TRANSITIONS_PER_FRAME = 10
 
-function resolveTargetState(distance: number, config: WorldStreamingConfig): WorldChunkState {
-  if (distance <= config.activeRadiusChunks) {
-    return 'active'
-  }
-  if (distance <= config.dormantRadiusChunks) {
-    return 'dormant'
-  }
-  return 'unloaded'
-}
-
-function buildChunkRecords(
-  mapData: Uint8Array,
-  sprites: SpriteObject[],
-  mapWidth: number,
-  mapHeight: number,
-  chunkSize: number
-): Map<string, WorldChunkRecord> {
-  const records = new Map<string, WorldChunkRecord>()
-
-  const getOrCreate = (chunkX: number, chunkY: number): WorldChunkRecord => {
-    const key = toChunkKey(chunkX, chunkY)
-    const existing = records.get(key)
-    if (existing) {
-      return existing
-    }
-
-    const created: WorldChunkRecord = {
-      key,
-      chunkX,
-      chunkY,
-      wallCount: 0,
-      decorCount: 0,
-      state: 'unloaded'
-    }
-    records.set(key, created)
-    return created
-  }
-
-  const chunkCols = Math.ceil(mapWidth / chunkSize)
-  const chunkRows = Math.ceil(mapHeight / chunkSize)
-  for (let chunkY = 0; chunkY < chunkRows; chunkY += 1) {
-    for (let chunkX = 0; chunkX < chunkCols; chunkX += 1) {
-      getOrCreate(chunkX, chunkY)
-    }
-  }
-
-  for (let row = 0; row < mapHeight; row += 1) {
-    for (let col = 0; col < mapWidth; col += 1) {
-      if (getCell(mapData, col, row) === 0) {
-        continue
-      }
-      const record = getOrCreate(toChunkCoordinate(col, chunkSize), toChunkCoordinate(row, chunkSize))
-      record.wallCount += 1
-    }
-  }
-
-  for (const sprite of sprites) {
-    const record = getOrCreate(toChunkCoordinate(sprite.x, chunkSize), toChunkCoordinate(sprite.y, chunkSize))
-    record.decorCount += 1
-  }
-
-  return records
-}
-
 export function createWorldStreamingManager(args: {
-  mapData: Uint8Array
-  sprites: SpriteObject[]
+  terrain?: TerrainHooks
+  mapData?: Uint8Array
+  sprites?: SpriteObject[]
   mapWidth: number
   mapHeight: number
   config?: Partial<WorldStreamingConfig>
@@ -166,9 +108,70 @@ export function createWorldStreamingManager(args: {
     maxTransitionsPerFrame: Math.max(1, Math.floor(args.config?.maxTransitionsPerFrame ?? DEFAULT_MAX_TRANSITIONS_PER_FRAME))
   }
 
-  const chunkRecords = buildChunkRecords(args.mapData, args.sprites, args.mapWidth, args.mapHeight, config.chunkSize)
-  let observerChunkX = toChunkCoordinate(args.mapWidth * 0.5, config.chunkSize)
-  let observerChunkY = toChunkCoordinate(args.mapHeight * 0.5, config.chunkSize)
+  const cols = Math.ceil(args.mapWidth / config.chunkSize)
+  const rows = Math.ceil(args.mapHeight / config.chunkSize)
+  const hooks = args.terrain
+  const radius = config.dormantRadiusChunks
+  const workingRadius = hooks ? radius + 1 : radius
+  const limit = (2 * workingRadius + 1) ** 2 + 24
+  const loaded = new Set<string>()
+  const active = new Set<string>()
+  const dormant = new Set<string>()
+  let desired: Array<{ key: string, distance: number, ahead: number }> = []
+  let retire: string[] = []
+  let observerChunkX = -1
+  let observerChunkY = -1
+  let settled = false
+  let installed = 0
+  let evicted = 0
+  let pending = 0
+  let peak = 0
+
+  const replan = (x: number, y: number): void => {
+    const dx = observerChunkX < 0 ? 0 : Math.sign(x - observerChunkX)
+    const dy = observerChunkY < 0 ? 0 : Math.sign(y - observerChunkY)
+    observerChunkX = x
+    observerChunkY = y
+    desired = []
+    const extra = hooks ? 1 : 0
+    const reach = workingRadius + extra
+    for (let j = Math.max(0, y - reach); j <= Math.min(rows - 1, y + reach); j++) {
+      for (let i = Math.max(0, x - reach); i <= Math.min(cols - 1, x + reach); i++) {
+        const distance = getChunkDistance(x, y, i, j)
+        const ahead = (i - x) * dx + (j - y) * dy
+        if (distance > workingRadius && (ahead < reach || Math.abs((i - x) * dy - (j - y) * dx) > 2)) continue
+        desired.push({ key: toChunkKey(i, j), distance, ahead })
+      } // end columns
+    } // end rows
+    desired.sort((a, b) => a.distance - b.distance || b.ahead - a.ahead)
+    const keys = desired.map(item => item.key)
+    hooks?.cache.plan(keys)
+    const wanted = new Set(keys)
+    // A small trailing strip absorbs direction reversals without repeating BVH builds.
+    const trailing: string[] = []
+    retire = []
+    for (const key of loaded) {
+      if (wanted.has(key)) continue
+      const [i, j] = key.split(',').map(Number)
+      if (hooks && getChunkDistance(x, y, i!, j!) <= reach) trailing.push(key)
+      else retire.push(key)
+    } // end prior residents
+    retire.push(...trailing.slice(Math.max(0, limit - desired.length)))
+    active.clear()
+    dormant.clear()
+    pending = 0
+    for (const item of desired) {
+      if (loaded.has(item.key)) publish(item.key, item.distance)
+      else pending++
+    } // end already prepared
+    settled = false
+  } // end replan
+
+  const publish = (key: string, distance: number): void => {
+    if (distance <= config.activeRadiusChunks) active.add(key)
+    else if (distance <= radius) dormant.add(key)
+  } // end publish
+
 
   let frameTransitions = 0
   let frameActivationMs = 0
@@ -202,73 +205,69 @@ export function createWorldStreamingManager(args: {
     pipelineCounters.drawCalls = 0
   }
 
-  const update = (playerX: number, playerY: number): void => {
-    observerChunkX = toChunkCoordinate(playerX, config.chunkSize)
-    observerChunkY = toChunkCoordinate(playerY, config.chunkSize)
+  const update = (playerX: number, playerY: number): boolean => {
+    const x = Math.max(0, Math.min(cols - 1, toChunkCoordinate(playerX, config.chunkSize)))
+    const y = Math.max(0, Math.min(rows - 1, toChunkCoordinate(playerY, config.chunkSize)))
+    const moved = x !== observerChunkX || y !== observerChunkY
+    if (settled && !moved) return false
+    const start = performance.now()
+    if (moved) replan(x, y)
+    let changed = moved
+    const deadline = start + (hooks?.budgetMs ?? Infinity)
+    let work = 0
+    let activations = 0
+    const room = () => work < config.maxTransitionsPerFrame && (work === 0 || performance.now() < deadline)
+    const removeOne = (): void => {
+      const key = retire.pop()!
+      hooks?.remove(key)
+      hooks?.cache.release(key)
+      loaded.delete(key)
+      evicted++
+      work++
+    } // end eviction
 
-    const transitions: Array<{ record: WorldChunkRecord; target: WorldChunkState; distance: number }> = []
-    for (const record of chunkRecords.values()) {
-      const distance = getChunkDistance(observerChunkX, observerChunkY, record.chunkX, record.chunkY)
-      const desiredState = resolveTargetState(distance, config)
-      if (desiredState !== record.state) {
-        transitions.push({ record, target: desiredState, distance })
-      }
-    }
-
-    transitions.sort((a, b) => a.distance - b.distance)
-
-    let transitionsProcessed = 0
-    let activationsProcessed = 0
-    for (const transition of transitions) {
-      if (transitionsProcessed >= config.maxTransitionsPerFrame) {
-        break
-      }
-
-      if (transition.target === 'active' && activationsProcessed >= config.maxActivationsPerFrame) {
-        continue
-      }
-
-      const activationStart = performance.now()
-
-      // Force unloaded -> dormant -> active to spread the heaviest path across frames.
-      if (transition.record.state === 'unloaded' && transition.target === 'active') {
-        transition.record.state = 'dormant'
-      } else {
-        transition.record.state = transition.target
-      }
-
-      frameActivationMs += performance.now() - activationStart
-      frameTransitions += 1
-      transitionsProcessed += 1
-      if (transition.record.state === 'active') {
-        activationsProcessed += 1
-      }
-    }
-  }
+    // At capacity guarantee a slot for the observer even on repeated long teleports.
+    if (loaded.size >= limit && retire.length) removeOne()
+    if (pending) hooks?.cache.pump()
+    for (const item of desired) {
+      if (!pending || (item.distance !== 0 && !room())) break
+      if (loaded.has(item.key)) continue
+      const near = item.distance <= config.activeRadiusChunks
+      if (near && activations >= config.maxActivationsPerFrame) continue
+      if (loaded.size >= limit) break
+      if (hooks) {
+        const data = hooks.cache.take(item.key, item.distance === 0)
+        if (!data) continue
+        hooks.install(data)
+      } // end terrain installation
+      loaded.add(item.key)
+      publish(item.key, item.distance)
+      if (near) activations++
+      if (item.distance <= radius) changed = true
+      pending--
+      installed++
+      work++
+    } // end load queue
+    while (retire.length && room()) removeOne()
+    settled = !pending && !retire.length
+    if (changed) hooks?.visible([...active], [...dormant])
+    frameTransitions += work
+    frameActivationMs += performance.now() - start
+    peak = Math.max(peak, frameActivationMs)
+    return changed
+  } // end update
 
   const getChunkStateAt = (x: number, y: number): WorldChunkState => {
-    const record = chunkRecords.get(toChunkKey(toChunkCoordinate(x, config.chunkSize), toChunkCoordinate(y, config.chunkSize)))
-    return record?.state ?? 'unloaded'
-  }
+    const key = toChunkKey(toChunkCoordinate(x, config.chunkSize), toChunkCoordinate(y, config.chunkSize))
+    return active.has(key) ? 'active' : dormant.has(key) ? 'dormant' : 'unloaded'
+  } // end getChunkStateAt
 
-  const isPositionActive = (x: number, y: number): boolean => {
-    return getChunkStateAt(x, y) === 'active'
-  }
-
-  const getChunkKeysByState = (state: WorldChunkState): string[] => {
-    const keys: string[] = []
-    for (const record of chunkRecords.values()) {
-      if (record.state === state) {
-        keys.push(record.key)
-      }
-    }
-    return keys
-  }
-
+  const isPositionActive = (x: number, y: number): boolean => getChunkStateAt(x, y) === 'active'
   const getDiagnostics = (): WorldStreamingDiagnostics => {
-    const activeChunkCount = getChunkKeysByState('active').length
-    const dormantChunkCount = getChunkKeysByState('dormant').length
-    const unloadedChunkCount = chunkRecords.size - activeChunkCount - dormantChunkCount
+    const activeChunkCount = active.size
+    const dormantChunkCount = dormant.size
+    const unloadedChunkCount = cols * rows - activeChunkCount - dormantChunkCount
+
 
     return {
       chunkSize: config.chunkSize,
@@ -276,6 +275,10 @@ export function createWorldStreamingManager(args: {
       activeChunkCount,
       dormantChunkCount,
       unloadedChunkCount,
+      resources: {
+        resident: loaded.size, limit, pending, retiring: retire.length, installed, evicted, peakMs: peak,
+        prefetch: loaded.size - active.size - dormant.size - retire.length
+      }, // end resource counters
       frameTransitions,
       frameActivationMs,
       frameCounters: {
@@ -298,9 +301,13 @@ export function createWorldStreamingManager(args: {
     beginFrame,
     update,
     getChunkStateAt,
+    // Projectiles can use analytic collision while nearby BVHs are pending.
+    isInSimulationRange: (x, y) => x >= 0 && y >= 0 && x < args.mapWidth && y < args.mapHeight &&
+      getChunkDistance(observerChunkX, observerChunkY, toChunkCoordinate(x, config.chunkSize),
+        toChunkCoordinate(y, config.chunkSize)) <= radius,
     isPositionActive,
-    getActiveChunkKeys: () => getChunkKeysByState('active'),
-    getDormantChunkKeys: () => getChunkKeysByState('dormant'),
+    getActiveChunkKeys: () => [...active],
+    getDormantChunkKeys: () => [...dormant],
     getDiagnostics,
     recordSimulatedAi: (count: number) => { frameCounters.simulatedAiCount += Math.max(0, Math.floor(count)) },
     recordRenderedEntities: (count: number) => { frameCounters.renderedEntityCount += Math.max(0, Math.floor(count)) },

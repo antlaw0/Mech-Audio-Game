@@ -22,6 +22,7 @@ const normalizeQuantity = (quantity: number): number => {
 
 class RuntimeInventoryManager implements InventoryManager {
   private readonly itemDatabase: ItemDatabase
+  private cachedWeight: number | undefined
   private readonly stackQuantities = new Map<string, number>()
 
   constructor(itemDatabase: ItemDatabase) {
@@ -39,6 +40,7 @@ class RuntimeInventoryManager implements InventoryManager {
     } // end if unknown item
 
     const nextQuantity = this.getQuantity(itemId) + normalizedQuantity
+    this.cachedWeight = undefined
     this.stackQuantities.set(itemId, nextQuantity)
     return nextQuantity
   } // end method addItem
@@ -49,6 +51,7 @@ class RuntimeInventoryManager implements InventoryManager {
       return this.getQuantity(itemId)
     } // end if no-op remove
 
+    this.cachedWeight = undefined
     const currentQuantity = this.getQuantity(itemId)
     const nextQuantity = Math.max(0, currentQuantity - normalizedQuantity)
     if (nextQuantity <= 0) {
@@ -70,6 +73,7 @@ class RuntimeInventoryManager implements InventoryManager {
   } // end method getQuantity
 
   getCargoWeight(): number {
+    if (this.cachedWeight !== undefined) return this.cachedWeight
     let totalWeight = 0
     for (const [itemId, quantity] of this.stackQuantities.entries()) {
       if (quantity <= 0) {
@@ -81,7 +85,8 @@ class RuntimeInventoryManager implements InventoryManager {
       } // end if missing definition
       totalWeight += quantity * definition.weightPerUnit
     } // end for each stack
-    return Number(totalWeight.toFixed(4))
+    this.cachedWeight = Number(totalWeight.toFixed(4))
+    return this.cachedWeight
   } // end method getCargoWeight
 
   getItemsByCategory(category: ItemCategory): InventoryStack[] {

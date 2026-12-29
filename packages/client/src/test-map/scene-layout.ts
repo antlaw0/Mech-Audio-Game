@@ -1,3 +1,4 @@
+import { toChunkKey } from './chunk-coordinates.js'
 import { MAP_HEIGHT, MAP_WIDTH } from './constants.js'
 import type { SpriteObject } from './types.js'
 
@@ -66,7 +67,19 @@ const TEST_TOWN_DISTRICT: CityDistrictSpec = {
   streetWidth: 6
 }
 
-const ALL_URBAN_DISTRICTS: CityDistrictSpec[] = [...CITY_DISTRICTS, TEST_TOWN_DISTRICT]
+// Navigation targets sit on clear western avenues.
+const expansion = [
+  { id: 'iron-gate', name: 'Iron Gate', category: 'cities', x: 1320, y: 380, width: 290, height: 250, buildingSize: 22 },
+  { id: 'southwatch', name: 'Southwatch', category: 'outposts', x: 360, y: 1380, width: 120, height: 130, buildingSize: 16 },
+  { id: 'relay-nine', name: 'Relay Nine', category: 'outposts', x: 1760, y: 930, width: 116, height: 120, buildingSize: 12 },
+  { id: 'red-basin', name: 'Red Basin', category: 'towns', x: 1250, y: 1640, width: 194, height: 182, buildingSize: 14 }
+] as const
+const ALL_URBAN_DISTRICTS: CityDistrictSpec[] = [...CITY_DISTRICTS, TEST_TOWN_DISTRICT,
+  ...expansion.map(site => ({
+    colStart: site.x - 7, rowStart: site.y - site.height / 2, width: site.width, height: site.height,
+    avenueWidth: 14, buildingSize: site.buildingSize, streetWidth: 12
+  })) // end districts
+]
 
 const NOVA_CITY_CENTER = {
   x: CITY_DISTRICTS[0]!.colStart + CITY_DISTRICTS[0]!.width / 2,
@@ -84,6 +97,7 @@ const RADIO_STATION_ALPHA = {
 }
 
 export const TEST_MAP_NAVIGATION_POIS: NavigationPoi[] = [
+  ...expansion,
   {
     id: 'nova-city',
     name: 'NovaCity',
@@ -141,16 +155,17 @@ function isPointInRect(x: number, y: number, area: RectArea): boolean {
   return x >= area.colStart && x <= area.colEnd && y >= area.rowStart && y <= area.rowEnd
 } // end function isPointInRect
 
-function createSeededRandom(seed: number): () => number {
+function createSeededRandom(seed: number) {
   let state = seed >>> 0
 
-  return () => {
+  const next = () => {
     state += 0x6d2b79f5
     let value = Math.imul(state ^ (state >>> 15), 1 | state)
     value ^= value + Math.imul(value ^ (value >>> 7), 61 | value)
 
     return ((value ^ (value >>> 14)) >>> 0) / 4294967296
   } // end function seeded random generator
+  return Object.assign(next, { checkpoint: () => state >>> 0 })
 } // end function createSeededRandom
 
 function createCityWallSpans(): SceneWallSpan[] {
@@ -195,14 +210,16 @@ export function isInsideUrbanDistrictAtPosition(x: number, y: number): boolean {
   return isInsideAnyUrbanDistrict(x, y)
 } // end function isInsideUrbanDistrictAtPosition
 
+// Keep the original scenery random sequence independent of expansion dimensions.
+const originalExtent = 1000
 function createRockSprites(random: () => number): SpriteObject[] {
   const sprites: SpriteObject[] = []
   const maxAttempts = 1400
   const targetCount = 230
 
   for (let attempts = 0; attempts < maxAttempts && sprites.length < targetCount; attempts += 1) {
-    const x = 2 + random() * (MAP_WIDTH - 4)
-    const y = 2 + random() * (MAP_HEIGHT - 4)
+    const x = 2 + random() * (originalExtent - 4)
+    const y = 2 + random() * (originalExtent - 4)
 
     if (isPointInRect(x, y, PLAYER_SAFE_AREA)) {
       continue
@@ -218,23 +235,22 @@ function createRockSprites(random: () => number): SpriteObject[] {
   return sprites
 } // end function createRockSprites
 
+function visitForestStrip(random: () => number, first: number, last: number, row: number, sprites?: SpriteObject[]): void {
+  for (let col = first; col <= last; col += 4) {
+    if (random() < 0.2) continue
+    const x = col + (random() - 0.5) * 1.5
+    const y = row + (random() - 0.5) * 1.5
+    sprites?.push({ x, y, type: 'tree', radius: 0.35 })
+  } // end tree candidates
+} // end visitForestStrip
+
 function createForestSprites(random: () => number): SpriteObject[] {
   const sprites: SpriteObject[] = []
-
   for (let row = DENSE_FOREST_AREA.rowStart + 2; row <= DENSE_FOREST_AREA.rowEnd - 2; row += 4) {
-    for (let col = DENSE_FOREST_AREA.colStart + 2; col <= DENSE_FOREST_AREA.colEnd - 2; col += 4) {
-      if (random() < 0.2) {
-        continue
-      } // end if skipped forest slot
-
-      const x = col + (random() - 0.5) * 1.5
-      const y = row + (random() - 0.5) * 1.5
-      sprites.push({ x, y, type: 'tree', radius: 0.35 })
-    } // end for each forest col slot
-  } // end for each forest row slot
-
+    visitForestStrip(random, DENSE_FOREST_AREA.colStart + 2, DENSE_FOREST_AREA.colEnd - 2, row, sprites)
+  } // end rows
   return sprites
-} // end function createForestSprites
+} // end createForestSprites
 
 function createSparseOpenAreaTrees(random: () => number): SpriteObject[] {
   const sprites: SpriteObject[] = []
@@ -242,8 +258,8 @@ function createSparseOpenAreaTrees(random: () => number): SpriteObject[] {
   const targetCount = 140
 
   for (let attempts = 0; attempts < maxAttempts && sprites.length < targetCount; attempts += 1) {
-    const x = 6 + random() * (MAP_WIDTH - 12)
-    const y = 6 + random() * (MAP_HEIGHT - 12)
+    const x = 6 + random() * (originalExtent - 12)
+    const y = 6 + random() * (originalExtent - 12)
 
     if (isPointInRect(x, y, PLAYER_SAFE_AREA) || isPointInRect(x, y, DENSE_FOREST_AREA)) {
       continue
@@ -282,7 +298,14 @@ export function createSceneMapData(): Uint8Array {
 
 export function createSceneSprites(): SpriteObject[] {
   const random = createSeededRandom(RANDOM_SEED)
-  const forestTrees = createForestSprites(random)
+  const result = [...createForestSprites(random), ...remainingSprites(random)]
+  for (let y = 0; y < MAP_HEIGHT; y += TERRAIN_SIZE) {
+    for (let x = 0; x < MAP_WIDTH; x += TERRAIN_SIZE) addFrontierScenery(x, y, result)
+  } // end overview rows
+  return result
+} // end createSceneSprites
+
+function remainingSprites(random: () => number): SpriteObject[] {
   const sparseTrees = createSparseOpenAreaTrees(random)
   const rocks = createRockSprites(random)
   const landmarks: SpriteObject[] = [
@@ -294,5 +317,88 @@ export function createSceneSprites(): SpriteObject[] {
     }
   ]
 
-  return [...forestTrees, ...sparseTrees, ...rocks, ...landmarks]
-} // end function createSceneSprites
+  return [...sparseTrees, ...rocks, ...landmarks]
+} // end remainingSprites
+
+export const TERRAIN_SIZE = 32
+
+function addFrontierScenery(left: number, top: number, sprites: SpriteObject[]): void {
+  if (left + TERRAIN_SIZE <= originalExtent && top + TERRAIN_SIZE <= originalExtent) return
+  const random = createSeededRandom(RANDOM_SEED ^ Math.imul(left, 73856093) ^ Math.imul(top, 19349663))
+  const wooded = (left >= 1024 && left < 1248 && top >= 512 && top < 864)
+    || (top >= 1152 && top < 1504 && left >= 608 && left < 960)
+    || (left >= 1600 && top >= 1440 && top < 1792)
+  const count = wooded ? 16 : Math.floor(random() * 3)
+  for (let i = 0; i < count; i++) {
+    const x = left + 2 + (i % 4) * 8 + random() * 4
+    const y = top + 2 + Math.floor(i / 4) * 8 + random() * 4
+    if ((x < originalExtent && y < originalExtent) || isInsideAnyUrbanDistrict(x, y)) continue
+    const tree = wooded || random() < 0.45
+    sprites.push({ x, y, type: tree ? 'tree' : 'rock', radius: tree ? 0.35 : 0.45 })
+  } // end scenery
+} // end addFrontierScenery
+
+export interface TerrainChunk {
+  key: string
+  blocks: Array<{ x: number, y: number, width: number, depth: number, boundary: boolean }>
+  sprites: SpriteObject[]
+} // end TerrainChunk
+
+// Each forest strip starts at an exact checkpoint in the original random sequence.
+// This keeps authored locations stable regardless of the order cells are requested.
+export function createTerrainSource() {
+  const spans = createCityWallSpans()
+  const random = createSeededRandom(RANDOM_SEED)
+  const strips = new Map<string, Array<{ row: number, first: number, last: number, seed: number }>>()
+  for (let row = DENSE_FOREST_AREA.rowStart + 2; row <= DENSE_FOREST_AREA.rowEnd - 2; row += 4) {
+    for (let first = DENSE_FOREST_AREA.colStart + 2; first <= DENSE_FOREST_AREA.colEnd - 2;) {
+      const cx = Math.floor(first / TERRAIN_SIZE)
+      const key = toChunkKey(cx, Math.floor(row / TERRAIN_SIZE))
+      const last = Math.min((cx + 1) * TERRAIN_SIZE - 1, DENSE_FOREST_AREA.colEnd - 2)
+      const entries = strips.get(key) ?? []
+      entries.push({ row, first, last, seed: random.checkpoint() })
+      strips.set(key, entries)
+      visitForestStrip(random, first, last, row)
+      first += (Math.floor((last - first) / 4) + 1) * 4
+    } // end strip checkpoints
+  } // end forest rows
+
+  // Only the sparse authored placements are indexed globally. Dense trees are regenerated.
+  const placements = new Map<string, SpriteObject[]>()
+  for (const sprite of remainingSprites(random)) {
+    const key = toChunkKey(Math.floor(sprite.x / TERRAIN_SIZE), Math.floor(sprite.y / TERRAIN_SIZE))
+    const list = placements.get(key) ?? []
+    list.push(sprite)
+    placements.set(key, list)
+  } // end placement index
+
+  return (key: string): TerrainChunk => {
+    const [cx, cy] = key.split(',').map(Number)
+    const left = cx! * TERRAIN_SIZE
+    const top = cy! * TERRAIN_SIZE
+    const right = Math.min(MAP_WIDTH, left + TERRAIN_SIZE)
+    const bottom = Math.min(MAP_HEIGHT, top + TERRAIN_SIZE)
+    const blocks: TerrainChunk['blocks'] = []
+    const sprites: SpriteObject[] = []
+    const clip = (x0: number, y0: number, x1: number, y1: number, boundary: boolean): void => {
+      const x = Math.max(left, x0)
+      const y = Math.max(top, y0)
+      const width = Math.min(right, x1) - x
+      const depth = Math.min(bottom, y1) - y
+      if (width > 0 && depth > 0) blocks.push({ x, y, width, depth, boundary })
+    } // end clipping
+    clip(0, 0, MAP_WIDTH, 1, true)
+    clip(0, MAP_HEIGHT - 1, MAP_WIDTH, MAP_HEIGHT, true)
+    clip(0, 1, 1, MAP_HEIGHT - 1, true)
+    clip(MAP_WIDTH - 1, 1, MAP_WIDTH, MAP_HEIGHT - 1, true)
+    for (const span of spans) {
+      clip(span.colStart, span.rowStart, span.colEnd + 1, span.rowEnd + 1, false)
+    } // end buildings
+    for (const strip of strips.get(key) ?? []) {
+      visitForestStrip(createSeededRandom(strip.seed), strip.first, strip.last, strip.row, sprites)
+    } // end trees
+    sprites.push(...(placements.get(key) ?? []))
+    addFrontierScenery(left, top, sprites)
+    return { key, blocks, sprites } // end local terrain
+  } // end read
+} // end createTerrainSource

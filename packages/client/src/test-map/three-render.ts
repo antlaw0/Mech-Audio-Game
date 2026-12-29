@@ -1,18 +1,17 @@
+import type { TerrainChunk } from './scene-layout.js'
+import { dynamicBatch } from './dynamic-batch.js'
 import * as THREE from 'three'
 import { MAP_HEIGHT, MAP_WIDTH } from './constants.js'
-import { getCell } from './map-data.js'
+import { createStaticRenderer } from './static-render.js'
+import { readGraphicsMode, renderScale, type GraphicsMode, type VisualMode } from './graphics-settings.js'
 import type { Bullet, EnemyRender, MissileExplosionRender, Player, SpriteObject, CombatEnemyRender } from './types.js'
 import { PLAYER_EYE_HEIGHT, WORLD_WALL_HEIGHT } from './world-collision.js'
-
-const PROJECTILE_SPHERE_GEOMETRY = new THREE.SphereGeometry(0.05, 10, 10)
-const PROJECTILE_LASER_GEOMETRY = new THREE.CylinderGeometry(0.5, 0.5, 1, 10)
 
 interface ThreeRendererCreateArgs {
   canvas: HTMLCanvasElement
   canvasWidth: number
   canvasHeight: number
-  mapData: Uint8Array
-  sprites: SpriteObject[]
+  readTerrain: (key: string) => TerrainChunk
   chunkSize?: number
 } // end interface ThreeRendererCreateArgs
 
@@ -30,6 +29,8 @@ interface ThreeRenderFrameArgs {
 } // end interface ThreeRenderFrameArgs
 
 interface ThreeRenderSystem {
+  performanceReport: () => string[]
+  resetGpuTiming: () => void
   renderFrame: (args: ThreeRenderFrameArgs) => void
   resize: (canvasWidth: number, canvasHeight: number) => void
   setChunkVisibility: (activeChunkKeys: readonly string[], dormantChunkKeys: readonly string[]) => void
@@ -75,6 +76,7 @@ const DEBUG_GRID_ELEVATION_Y = 0.02
 
 function disposeObject3DResources(object: THREE.Object3D): void {
   object.traverse((child) => {
+    if (child instanceof THREE.InstancedMesh) child.dispose()
     if (child instanceof THREE.Mesh) {
       child.geometry.dispose()
       const mats = Array.isArray(child.material) ? child.material : [child.material]
@@ -112,44 +114,31 @@ function createDebugGridOverlay(centerX: number, centerY: number, coverageMeters
       depthWrite: false
     })
 
-    for (let x = startX; x <= endX; x += 1) {
-      const line = new THREE.Mesh(verticalGeometry, material)
-      line.position.set(x, layer.y, startY + (lineLengthY * 0.5))
-      line.frustumCulled = false
-      grid.add(line)
-    } // end for each vertical line
-
-    for (let y = startY; y <= endY; y += 1) {
-      const line = new THREE.Mesh(horizontalGeometry, material)
-      line.position.set(startX + (lineLengthX * 0.5), layer.y, y)
-      line.frustumCulled = false
-      grid.add(line)
-    } // end for each horizontal line
+    const vertical = new THREE.InstancedMesh(verticalGeometry, material, coverage + 1)
+    const horizontal = new THREE.InstancedMesh(horizontalGeometry, material, coverage + 1)
+    const matrix = new THREE.Matrix4()
+    for (let i = 0; i <= coverage; i++) {
+      vertical.setMatrixAt(i, matrix.makeTranslation(startX + i, layer.y, startY + lineLengthY / 2))
+      horizontal.setMatrixAt(i, matrix.makeTranslation(startX + lineLengthX / 2, layer.y, startY + i))
+    } // end grid lines
+    grid.add(vertical, horizontal)
   } // end for each visual layer
 
   return grid
 } // end function createDebugGridOverlay
 
-function toChunkCoord(value: number, chunkSize: number): number {
-  return Math.floor(value / chunkSize)
-}
-
-function toChunkKey(chunkX: number, chunkY: number): string {
-  return `${chunkX},${chunkY}`
-}
-
-function createTreeMesh(radius: number): THREE.Group {
+function createTreeMesh(radius: number, segments: number): THREE.Group {
   const group = new THREE.Group()
 
   const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.24, radius * 0.3, 1.1, 10),
+    new THREE.CylinderGeometry(radius * 0.24, radius * 0.3, 1.1, Math.min(10, segments)),
     new THREE.MeshStandardMaterial({ color: 0x4d3626, roughness: 0.95 })
   )
   trunk.position.y = 0.55
   group.add(trunk)
 
   const canopy = new THREE.Mesh(
-    new THREE.ConeGeometry(radius * 1.45, 1.6, 12),
+    new THREE.ConeGeometry(radius * 1.45, 1.6, segments),
     new THREE.MeshStandardMaterial({ color: 0x1f8d45, roughness: 0.92 })
   )
   canopy.position.y = 1.75
@@ -185,31 +174,7 @@ function createPillarMesh(radius: number): THREE.Group {
   return group
 } // end function createPillarMesh
 
-function createTankMesh(): THREE.Group {
-  const group = new THREE.Group()
-
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.92, 0.44, 1.2),
-    new THREE.MeshStandardMaterial({ color: 0x8f1a1a, roughness: 0.8, metalness: 0.2 })
-  )
-  body.position.y = 0.2
-  group.add(body)
-
-  const turret = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.25, 0.25, 0.2, 12),
-    new THREE.MeshStandardMaterial({ color: 0x6f1111, roughness: 0.75, metalness: 0.3 })
-  )
-  turret.position.y = 0.5
-  turret.rotation.x = Math.PI / 2
-  group.add(turret)
-
-  const barrel = new THREE.Mesh(
-    new THREE.BoxGeometry(0.14, 0.14, 0.85),
-    new THREE.MeshStandardMaterial({ color: 0x6f1111, roughness: 0.65, metalness: 0.35 })
-  )
-  barrel.position.set(0, 0.48, 0.5)
-  group.add(barrel)
-
+function createTankExplosion(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
   const explosion = new THREE.Mesh(
     new THREE.SphereGeometry(0.65, 18, 16),
     new THREE.MeshBasicMaterial({
@@ -219,27 +184,8 @@ function createTankMesh(): THREE.Group {
       depthWrite: false
     })
   )
-  explosion.visible = false
-  explosion.position.y = 0.35
-  explosion.name = 'explosion'
-  group.add(explosion)
-
-  return group
-} // end function createTankMesh
-
-function createEnemyMesh(): THREE.Mesh {
-  return new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.2, 0.55, 4, 8),
-    new THREE.MeshStandardMaterial({ color: 0xd83e3e, roughness: 0.7 })
-  )
-} // end function createEnemyMesh
-
-function createBulletMesh(): THREE.Mesh {
-  return new THREE.Mesh(
-    PROJECTILE_SPHERE_GEOMETRY,
-    new THREE.MeshBasicMaterial({ color: 0xfff2b0 })
-  )
-} // end function createBulletMesh
+  return explosion
+} // end createTankExplosion
 
 function createMissileExplosionMesh(): THREE.Mesh {
   return new THREE.Mesh(
@@ -284,6 +230,11 @@ function syncPool<T extends THREE.Object3D>(
   parent: THREE.Object3D,
   factory: () => T
 ): void {
+  while (pool.length > targetCount + 8) {
+    const unused = pool.pop()!
+    unused.removeFromParent()
+    disposeObject3DResources(unused)
+  } // end trim spare effect pool
   while (pool.length < targetCount) {
     const obj = factory()
     obj.visible = false
@@ -446,13 +397,150 @@ function drawHudOverlay(
   drawCornerBox(ctx, minX, minY, maxX, maxY)
 } // end function drawHudOverlay
 
-export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): ThreeRenderSystem {
-  const { canvas, canvasWidth, canvasHeight, mapData, sprites } = createArgs
+// Keep simulation and pickup registration usable without a WebGL context.
+export function createThreeRenderSystem(args: ThreeRendererCreateArgs) {
+  let mode = readGraphicsMode()
+  let previous: VisualMode = mode === 'audio' ? 'standard' : mode
+  let backend: ThreeRenderSystem | undefined
+  let active: readonly string[] = []
+  let dormant: readonly string[] = []
+  let grid: [number, number, number] | undefined
+  let failure = ''
+  const pickups = new Map<string, THREE.Object3D>()
+  const size = (width: number, height: number): void => {
+    args.canvasWidth = width
+    args.canvasHeight = height
+    args.canvas.style.width = width + 'px'
+    args.canvas.style.height = height + 'px'
+    backend?.resize(width, height)
+  } // end size
+  size(args.canvasWidth, args.canvasHeight)
+  const changeMode = (next: GraphicsMode): void => {
+    if (mode !== next) {
+      backend?.dispose()
+      backend = undefined
+    } // end release previous renderer
+    mode = next
+    failure = ''
+    if (mode === 'audio') {
+      // Clear stale pixels while retaining the focusable gameplay surface.
+      args.canvas.width = 1
+      args.canvas.height = 1
+      return
+    } // end audio only
+    previous = mode
+    if (backend) return
+    try {
+      backend = createBackend(args, mode)
+    } catch (error) { // failed WebGL initialization
+      mode = 'audio'
+      failure = 'WebGL unavailable. Audio mode is active.'
+      console.warn(failure, error)
+      return
+    } // end initialization
+    backend.setChunkVisibility(active, dormant)
+    for (const [id, mesh] of pickups) backend.addPickupMesh(id, mesh)
+    if (grid) backend.setDebugGrid(...grid)
+  } // end changeMode
+  changeMode(mode)
+  return {
+    get enabled() { return !!backend }, // end enabled
+    get mode() { return mode }, // end mode
+    get status() { return failure || 'Graphics mode ' + mode }, // end status
+    changeMode,
+    toggle(enabled: boolean) {
+      changeMode(enabled ? previous : 'audio')
+    }, // end toggle
+    resize: size,
+    setChunkVisibility(a: readonly string[], d: readonly string[]) {
+      active = a
+      dormant = d
+      backend?.setChunkVisibility(a, d)
+    }, // end visibility
+    renderFrame(frame: ThreeRenderFrameArgs) { backend?.renderFrame(frame) }, // end frame
+    submitMinigunTracer(...values: Parameters<ThreeRenderSystem['submitMinigunTracer']>) {
+      backend?.submitMinigunTracer(...values)
+    }, // end tracer
+    submitMinigunImpact(...values: Parameters<ThreeRenderSystem['submitMinigunImpact']>) {
+      backend?.submitMinigunImpact(...values)
+    }, // end impact
+    addPickupMesh(id: string, mesh: THREE.Object3D) {
+      if (pickups.has(id)) return
+      pickups.set(id, mesh)
+      backend?.addPickupMesh(id, mesh)
+    }, // end pickup
+    removePickupMesh(id: string) {
+      const mesh = pickups.get(id)
+      if (!mesh) return
+      if (backend) backend.removePickupMesh(id)
+      else disposeObject3DResources(mesh)
+      pickups.delete(id)
+    }, // end remove
+    setDebugGrid(x: number, y: number, coverage: number) {
+      grid = [x, y, coverage]
+      backend?.setDebugGrid(...grid)
+    }, // end set grid
+    clearDebugGrid() {
+      grid = undefined
+      backend?.clearDebugGrid()
+    }, // end clear grid
+    resetGpuTiming() { backend?.resetGpuTiming() }, // end reset
+    getDiagnostics() {
+      return backend?.getDiagnostics() ?? {
+        drawCalls: 0, triangles: 0, activeTracers: 0, activeImpactEffects: 0,
+        tracerPoolCapacity: 0, impactPoolCapacity: 0
+      } // end inactive stats
+    }, // end diagnostics
+    performanceReport() {
+      return [this.status, ...(backend?.performanceReport() ?? ['3D renderer inactive'])]
+    }, // end report
+    dispose() {
+      backend?.dispose()
+      backend = undefined
+      for (const mesh of pickups.values()) disposeObject3DResources(mesh)
+      pickups.clear()
+    } // end dispose
+  } // end facade
+} // end createThreeRenderSystem
+
+
+function createBackend(createArgs: ThreeRendererCreateArgs, mode: VisualMode): ThreeRenderSystem {
+  const { canvas, canvasWidth, canvasHeight, readTerrain } = createArgs
   const chunkSize = Math.max(8, Math.floor(createArgs.chunkSize ?? DEFAULT_RENDER_CHUNK_SIZE))
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false })
-  renderer.setSize(canvasWidth, canvasHeight, false)
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  const resizeBuffer = (width: number, height: number): void => {
+    const scale = renderScale(mode, width, height, window.devicePixelRatio)
+    const w = Math.max(1, Math.round(width * scale))
+    const h = Math.max(1, Math.round(height * scale))
+    if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false)
+  } // end resizeBuffer
+  resizeBuffer(canvasWidth, canvasHeight)
+  const gl = renderer.getContext() as WebGL2RenderingContext
+  const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+  const pending: WebGLQuery[] = []
+  let totalGpuMs = 0
+  let gpuSamples = 0
+  const resetGpuTiming = (): void => {
+    for (const query of pending) gl.deleteQuery(query)
+    pending.length = 0
+    totalGpuMs = gpuSamples = 0
+  } // end resetGpuTiming
+  const beginGpuTiming = (): WebGLQuery | null => {
+    if (!timer || gl.isContextLost()) return null
+    if (gl.getParameter(timer.GPU_DISJOINT_EXT)) resetGpuTiming()
+    while (pending[0] && gl.getQueryParameter(pending[0], gl.QUERY_RESULT_AVAILABLE)) {
+      const query = pending.shift()!
+      totalGpuMs += Number(gl.getQueryParameter(query, gl.QUERY_RESULT)) / 1e6
+      gpuSamples++
+      gl.deleteQuery(query)
+    } // end completed queries
+    if (pending.length >= 6) return null
+    const query = gl.createQuery()
+    if (query) gl.beginQuery(timer.TIME_ELAPSED_EXT, query)
+    return query
+  } // end beginGpuTiming
+
 
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x000000)
@@ -493,78 +581,44 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
   })
 
   const wallGeometry = new THREE.BoxGeometry(1, WORLD_WALL_HEIGHT, 1)
-  const staticChunkGroups = new Map<string, THREE.Group>()
+  const scenery = createStaticRenderer({
+    scene, chunkSize, readTerrain, width: MAP_WIDTH, height: MAP_HEIGHT, wallHeight: WORLD_WALL_HEIGHT,
+    wall: new THREE.Mesh(wallGeometry, wallMaterial),
+    boundary: new THREE.Mesh(wallGeometry, boundaryMaterial),
+    makeSprite(sprite) {
+      if (sprite.type === 'tree') return createTreeMesh(sprite.radius, mode === 'minimal' ? 4 : mode === 'low' ? 6 : 12)
+      if (sprite.type === 'pillar') return createPillarMesh(sprite.radius)
+      const rock = createRockMesh(sprite.radius)
+      rock.position.y = Math.max(0.15, sprite.radius * 0.55)
+      return rock
+    } // end prototype
+  }) // end scenery
 
-  const getOrCreateStaticChunkGroup = (chunkX: number, chunkY: number): THREE.Group => {
-    const key = toChunkKey(chunkX, chunkY)
-    const existing = staticChunkGroups.get(key)
-    if (existing) {
-      return existing
-    }
-
-    const group = new THREE.Group()
-    group.visible = true
-    group.frustumCulled = true
-    staticChunkGroups.set(key, group)
-    scene.add(group)
-    return group
-  }
-
-  for (let row = 0; row < MAP_HEIGHT; row += 1) {
-    for (let col = 0; col < MAP_WIDTH; col += 1) {
-      if (getCell(mapData, col, row) === 0) {
-        continue
-      } // end if empty map cell
-
-      const boundary = row === 0 || col === 0 || row === MAP_HEIGHT - 1 || col === MAP_WIDTH - 1
-      const wall = new THREE.Mesh(wallGeometry, boundary ? boundaryMaterial : wallMaterial)
-      wall.position.set(col + 0.5, WORLD_WALL_HEIGHT / 2, row + 0.5)
-      const chunkGroup = getOrCreateStaticChunkGroup(toChunkCoord(col, chunkSize), toChunkCoord(row, chunkSize))
-      chunkGroup.add(wall)
-    } // end for each column
-  } // end for each row
-
-  for (const sprite of sprites) {
-    const chunkGroup = getOrCreateStaticChunkGroup(
-      toChunkCoord(sprite.x, chunkSize),
-      toChunkCoord(sprite.y, chunkSize)
-    )
-
-    if (sprite.type === 'tree') {
-      const tree = createTreeMesh(sprite.radius)
-      tree.position.set(sprite.x, 0, sprite.y)
-      chunkGroup.add(tree)
-      continue
-    } // end if tree
-
-    if (sprite.type === 'pillar') {
-      const pillar = createPillarMesh(sprite.radius)
-      pillar.position.set(sprite.x, 0, sprite.y)
-      chunkGroup.add(pillar)
-      continue
-    } // end if pillar
-
-    const rock = createRockMesh(sprite.radius)
-    rock.position.set(sprite.x, Math.max(0.15, sprite.radius * 0.55), sprite.y)
-    chunkGroup.add(rock)
-  } // end for each sprite
-
-  // Pickup and container world objects — managed externally via addPickupMesh/removePickupMesh
+  // Pickup and container world objects â€” managed externally via addPickupMesh/removePickupMesh
   const pickupGroup = new THREE.Group()
   scene.add(pickupGroup)
   const pickupMeshes = new Map<string, THREE.Object3D>()
 
-  const enemyGroup = new THREE.Group()
-  scene.add(enemyGroup)
-  const enemyPool: THREE.Mesh[] = []
-
-  const tankGroup = new THREE.Group()
-  scene.add(tankGroup)
-  const tankMeshes = new Map<number, THREE.Group>()
-
-  const bulletGroup = new THREE.Group()
-  scene.add(bulletGroup)
-  const bulletPool: THREE.Mesh[] = []
+  const enemiesBatch = dynamicBatch(scene, new THREE.CapsuleGeometry(0.2, 0.55, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0xd83e3e, roughness: 0.7 }))
+  const bodyBatch = dynamicBatch(scene, new THREE.BoxGeometry(0.92, 0.44, 1.2),
+    new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.2 }))
+  const turretGeometry = new THREE.CylinderGeometry(0.25, 0.25, 0.2, 12)
+  turretGeometry.rotateX(Math.PI / 2)
+  const turretBatch = dynamicBatch(scene, turretGeometry,
+    new THREE.MeshStandardMaterial({ color: 0x6f1111, roughness: 0.75, metalness: 0.3 }))
+  const barrelGeometry = new THREE.BoxGeometry(0.14, 0.14, 0.85)
+  barrelGeometry.translate(0, 0.48, 0.5)
+  const barrelBatch = dynamicBatch(scene, barrelGeometry,
+    new THREE.MeshStandardMaterial({ color: 0x6f1111, roughness: 0.65, metalness: 0.35 }))
+  const tankExplosions = new THREE.Group()
+  scene.add(tankExplosions)
+  const tankExplosionPool: ReturnType<typeof createTankExplosion>[] = []
+  const transform = new THREE.Matrix4()
+  const bulletBatch = dynamicBatch(scene, new THREE.SphereGeometry(0.05, 10, 10), new THREE.MeshBasicMaterial())
+  const laserBatch = dynamicBatch(scene, new THREE.CylinderGeometry(0.5, 0.5, 1, 10),
+    new THREE.MeshBasicMaterial({ color: 0x49a7ff }))
+  const beam = new THREE.Object3D()
 
   const missileTrailGroup = new THREE.Group()
   scene.add(missileTrailGroup)
@@ -632,7 +686,10 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
   let activeTracerCount = 0
   let activeImpactCount = 0
 
+  let effectsPending = false
+  minigunTracerMesh.visible = minigunImpactMesh.visible = false
   const updateMinigunEffects = (deltaSeconds: number): void => {
+    if (!effectsPending) return
     const dt = Math.max(0, deltaSeconds)
     let tracerInstanceIndex = 0
 
@@ -683,7 +740,8 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
 
     activeTracerCount = tracerInstanceIndex
     minigunTracerMesh.count = activeTracerCount
-    minigunTracerMesh.instanceMatrix.needsUpdate = true
+    minigunTracerMesh.visible = activeTracerCount > 0
+    if (activeTracerCount) minigunTracerMesh.instanceMatrix.needsUpdate = true
 
     let impactInstanceIndex = 0
     for (let slot = 0; slot < MINIGUN_IMPACT_POOL_CAPACITY; slot += 1) {
@@ -715,7 +773,9 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
 
     activeImpactCount = impactInstanceIndex
     minigunImpactMesh.count = activeImpactCount
-    minigunImpactMesh.instanceMatrix.needsUpdate = true
+    minigunImpactMesh.visible = activeImpactCount > 0
+    if (activeImpactCount) minigunImpactMesh.instanceMatrix.needsUpdate = true
+    effectsPending = activeImpactCount + activeTracerCount > 0
   } // end function updateMinigunEffects
 
   const hudCanvas = document.createElement('canvas')
@@ -735,24 +795,22 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
   } // end if no HUD context
 
   const scratchVec = new THREE.Vector3()
+  let hudDirty = true
+  let lastHorizontal = -1
+  let lastVertical = -1
 
   return {
     resize(nextWidth: number, nextHeight: number): void {
       camera.aspect = nextWidth / Math.max(1, nextHeight)
       camera.updateProjectionMatrix()
-      renderer.setSize(nextWidth, nextHeight, false)
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-      hudCanvas.width = nextWidth
-      hudCanvas.height = nextHeight
+      resizeBuffer(nextWidth, nextHeight)
+      hudDirty = true
+      if (hudCanvas.width !== nextWidth) hudCanvas.width = nextWidth
+      if (hudCanvas.height !== nextHeight) hudCanvas.height = nextHeight
       hudCanvas.style.left = `${canvas.offsetLeft}px`
       hudCanvas.style.top = `${canvas.offsetTop}px`
     },
-    setChunkVisibility(activeChunkKeys: readonly string[], dormantChunkKeys: readonly string[]): void {
-      const visibleKeys = new Set<string>([...activeChunkKeys, ...dormantChunkKeys])
-      for (const [key, group] of staticChunkGroups.entries()) {
-        group.visible = visibleKeys.has(key)
-      }
-    },
+    setChunkVisibility: scenery.setVisible,
     submitMinigunTracer(
       startX: number,
       startY: number,
@@ -762,6 +820,7 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
       endZ: number,
       lifetimeSeconds = 0.05
     ): void {
+      effectsPending = true
       const slot = tracerWriteCursor
       tracerWriteCursor = (tracerWriteCursor + 1) % MINIGUN_TRACER_POOL_CAPACITY
 
@@ -780,6 +839,7 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
       size = 0.09,
       lifetimeSeconds = 0.12
     ): void {
+      effectsPending = true
       const slot = impactWriteCursor
       impactWriteCursor = (impactWriteCursor + 1) % MINIGUN_IMPACT_POOL_CAPACITY
 
@@ -790,6 +850,17 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
       impactLife[slot] = Math.max(0.03, lifetimeSeconds)
       impactStartLife[slot] = impactLife[slot] ?? 0.12
     },
+    resetGpuTiming,
+    performanceReport: () => {
+      const stats = scenery.stats()
+      return [
+      '3D resolution ' + canvas.width + ' x ' + canvas.height,
+      'Static chunks ' + stats.chunks + ', detached ' + stats.cached + ', batches ' + stats.batches + ', instances ' + stats.instances,
+      'GPU ms per draw frame ' + (gpuSamples ? (totalGpuMs / gpuSamples).toFixed(3) : timer ? 'pending' : 'unavailable'),
+      'Last 3D frame draw calls ' + renderer.info.render.calls + ', triangles ' + renderer.info.render.triangles,
+      'Geometries ' + renderer.info.memory.geometries + ', textures ' + renderer.info.memory.textures
+      ]
+    }, // end performance report
     getDiagnostics(): {
       drawCalls: number
       triangles: number
@@ -831,126 +902,77 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
         -Math.sin(player.pitch),
         Math.sin(player.angle) * cosPitch
       )
-      camera.lookAt(camera.position.clone().add(scratchVec))
+      camera.lookAt(scratchVec.add(camera.position))
 
       muzzleFlashLight.position.set(camera.position.x, camera.position.y - 0.03, camera.position.z)
       muzzleFlashLight.intensity = Math.max(0, muzzleFlashAlpha) * 2.2
 
-      const aliveEnemies = enemies.filter((enemy) => enemy.alive)
-      syncPool(aliveEnemies.length, enemyPool, enemyGroup, createEnemyMesh)
-      for (const [index, enemy] of aliveEnemies.entries()) {
-        const mesh = enemyPool[index]
-        if (!mesh) {
-          continue
-        } // end if pool mismatch
+      enemiesBatch.begin(enemies.length)
+      for (const enemy of enemies) {
+        if (enemy.alive) enemiesBatch.push(transform.makeTranslation(enemy.x, 0.55, enemy.y))
+      } // end visible enemies
+      enemiesBatch.finish()
 
-        mesh.position.set(enemy.x, 0.55, enemy.y)
-      } // end for each enemy
-
-      const liveTankIds = new Set<number>()
+      bodyBatch.begin(tanks.length)
+      turretBatch.begin(tanks.length)
+      barrelBatch.begin(tanks.length)
+      let explosions = 0
       for (const tank of tanks) {
-        if (!tank.alive && tank.explosionIntensity <= 0) {
-          continue
-        } // end if tank fully inactive
+        if (tank.explosionIntensity > 0) explosions++
+      } // end explosion count
+      syncPool(explosions, tankExplosionPool, tankExplosions, createTankExplosion)
+      let explosionSlot = 0
+      for (const tank of tanks) {
+        if (!tank.alive && tank.explosionIntensity <= 0) continue
+        const y = Math.max(0, tank.height)
+        transform.makeRotationY(-tank.angle + Math.PI / 2)
+        bodyBatch.push(transform.setPosition(tank.x, y + 0.2, tank.y), tank.id === lockedTankId ? 0xffcb2f : 0x8f1a1a)
+        turretBatch.push(transform.setPosition(tank.x, y + 0.5, tank.y))
+        barrelBatch.push(transform.setPosition(tank.x, y, tank.y))
+        if (tank.explosionIntensity > 0) {
+          const explosion = tankExplosionPool[explosionSlot++]!
+          explosion.position.set(tank.x, y + 0.35, tank.y)
+          explosion.scale.setScalar(0.8 + (1 - tank.explosionIntensity) * 1.7)
+          explosion.material.opacity = tank.explosionIntensity * 0.82
+        } // end explosion
+      } // end tank transforms
+      bodyBatch.finish()
+      turretBatch.finish()
+      barrelBatch.finish()
 
-        liveTankIds.add(tank.id)
-        let tankMesh = tankMeshes.get(tank.id)
-        if (!tankMesh) {
-          tankMesh = createTankMesh()
-          tankMeshes.set(tank.id, tankMesh)
-          tankGroup.add(tankMesh)
-        } // end if tank mesh needs creation
-
-        const baseHeight = Math.max(0, tank.height)
-        tankMesh.position.set(tank.x, baseHeight, tank.y)
-        tankMesh.rotation.y = -tank.angle + Math.PI / 2
-        tankMesh.visible = tank.alive || tank.explosionIntensity > 0
-
-        const body = tankMesh.children[0] as THREE.Mesh
-        const bodyMaterial = body.material as THREE.MeshStandardMaterial
-        bodyMaterial.color.setHex(tank.id === lockedTankId ? 0xffcb2f : 0x8f1a1a)
-
-        const explosionMesh = tankMesh.getObjectByName('explosion') as THREE.Mesh | null
-        if (explosionMesh && explosionMesh.material instanceof THREE.MeshBasicMaterial) {
-          if (tank.explosionIntensity > 0) {
-            explosionMesh.visible = true
-            explosionMesh.scale.setScalar(0.8 + (1 - tank.explosionIntensity) * 1.7)
-            explosionMesh.material.opacity = Math.max(0, tank.explosionIntensity * 0.82)
-          } else {
-            explosionMesh.visible = false
-            explosionMesh.material.opacity = 0
-          } // end if explosion intensity active
-        } // end if explosion mesh exists
-      } // end for each tank
-
-      for (const [tankId, tankMesh] of tankMeshes.entries()) {
-        if (liveTankIds.has(tankId)) {
-          continue
-        } // end if still active this frame
-
-        tankGroup.remove(tankMesh)
-        tankMeshes.delete(tankId)
-      } // end for each stale tank
-
-      const aliveBullets = bullets.filter((bullet) => bullet.alive)
-      const aliveMissileRockets = aliveBullets.filter((b) => b.kind === 'missile' || b.kind === 'rocket')
-      syncPool(aliveBullets.length, bulletPool, bulletGroup, createBulletMesh)
-      syncPool(aliveMissileRockets.length, missileTrailPool, missileTrailGroup, createMissileTrailPuffs)
+      let trails = 0
+      let beams = 0
+      let rounds = 0
+      for (const bullet of bullets) {
+        if (!bullet.alive) continue
+        if (bullet.kind === 'missile' || bullet.kind === 'rocket') trails++
+        if (bullet.kind === 'laserBeam') beams++
+        else rounds++
+      } // end projectile count
+      syncPool(trails, missileTrailPool, missileTrailGroup, createMissileTrailPuffs)
+      bulletBatch.begin(rounds)
+      laserBatch.begin(beams)
       let missileTrailSlot = 0
-      for (const [index, bullet] of aliveBullets.entries()) {
-        const mesh = bulletPool[index]
+      for (const bullet of bullets) {
+        if (!bullet.alive) continue
         const isMissileOrRocket = bullet.kind === 'missile' || bullet.kind === 'rocket'
-        const trailPuffs = isMissileOrRocket ? missileTrailPool[missileTrailSlot] : undefined
-        if (isMissileOrRocket) {
-          missileTrailSlot += 1
-        }
-        if (!mesh) {
-          continue
-        } // end if pool mismatch
-
-        if (mesh.material instanceof THREE.MeshBasicMaterial) {
-          if (bullet.kind === 'missile') {
-            mesh.material.color.setHex(0xffc96a)
-          } else if (bullet.kind === 'rocket') {
-            mesh.material.color.setHex(0xff9f4a)
-          } else if (bullet.kind === 'laserBeam') {
-            mesh.material.color.setHex(0x49a7ff)
-          } else {
-            mesh.material.color.setHex(0xfff2b0)
-          } // end if missile or ballistic visual
-        } // end if basic material
-
-        const renderedRadius = (bullet.kind === 'missile' || bullet.kind === 'rocket')
-          ? Math.max(0.08, bullet.radius)
-          : Math.max(0.03, bullet.radius * 0.55)
+        const trailPuffs = isMissileOrRocket ? missileTrailPool[missileTrailSlot++] : undefined
+        const renderedRadius = isMissileOrRocket ? Math.max(0.08, bullet.radius) : Math.max(0.03, bullet.radius * 0.55)
+        const y = Math.max(0.04, bullet.zOrigin - Math.sin(bullet.pitch) * bullet.distance)
         if (bullet.kind === 'laserBeam') {
-          if (mesh.geometry !== PROJECTILE_LASER_GEOMETRY) {
-            mesh.geometry = PROJECTILE_LASER_GEOMETRY
-          }
-          const beamRadius = Math.max(0.01, bullet.radius * 0.08)
-          const beamLength = Math.max(0.45, Math.min(1.6, bullet.radius * 2.2))
-          mesh.scale.set(beamRadius, beamLength, beamRadius)
-          const direction = new THREE.Vector3(
-            Math.cos(bullet.angle) * Math.cos(bullet.pitch),
-            -Math.sin(bullet.pitch),
-            Math.sin(bullet.angle) * Math.cos(bullet.pitch)
-          ).normalize()
-          mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction)
-        } else {
-          if (mesh.geometry !== PROJECTILE_SPHERE_GEOMETRY) {
-            mesh.geometry = PROJECTILE_SPHERE_GEOMETRY
-          }
-          mesh.scale.setScalar(renderedRadius / 0.05)
-          mesh.rotation.set(0, 0, 0)
-        }
-
-        const horizontalDist = bullet.distance
-        const bulletY = bullet.zOrigin - Math.sin(bullet.pitch) * horizontalDist
-        mesh.position.set(
-          bullet.x,
-          Math.max(0.04, bulletY),
-          bullet.y
-        )
+          const radius = Math.max(0.01, bullet.radius * 0.08)
+          beam.scale.set(radius, Math.max(0.45, Math.min(1.6, bullet.radius * 2.2)), radius)
+          scratchVec.set(Math.cos(bullet.angle) * Math.cos(bullet.pitch), -Math.sin(bullet.pitch),
+            Math.sin(bullet.angle) * Math.cos(bullet.pitch)).normalize()
+          beam.quaternion.setFromUnitVectors(tracerUpAxis, scratchVec)
+          beam.position.set(bullet.x, y, bullet.y)
+          beam.updateMatrix()
+          laserBatch.push(beam.matrix)
+        } else { // spherical projectile
+          const scale = renderedRadius / 0.05
+          const tint = bullet.kind === 'missile' ? 0xffc96a : bullet.kind === 'rocket' ? 0xff9f4a : 0xfff2b0
+          bulletBatch.push(transform.makeScale(scale, scale, scale).setPosition(bullet.x, y, bullet.y), tint)
+        } // end projectile transform
 
         if (trailPuffs) {
           const trail = (bullet.kind === 'missile' || bullet.kind === 'rocket') ? bullet.trail : []
@@ -985,6 +1007,8 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
         } // end if trail puffs exist
       } // end for each bullet
 
+      bulletBatch.finish()
+      laserBatch.finish()
       const visibleMissileExplosions = missileExplosions.filter((burst) => burst.intensity > 0.001)
       syncPool(visibleMissileExplosions.length, missileExplosionPool, missileExplosionGroup, createMissileExplosionMesh)
       for (const [index, burst] of visibleMissileExplosions.entries()) {
@@ -1005,7 +1029,16 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
       } // end for each missile explosion burst
 
       updateMinigunEffects(deltaSeconds)
+      const query = beginGpuTiming()
       renderer.render(scene, camera)
+      if (query) {
+        gl.endQuery(timer.TIME_ELAPSED_EXT)
+        pending.push(query)
+      } // end GPU measurement
+      if (!hudDirty && lockedTankId === null && horizontalLockAngle === lastHorizontal && verticalLockAngle === lastVertical) return
+      hudDirty = lockedTankId !== null
+      lastHorizontal = horizontalLockAngle
+      lastVertical = verticalLockAngle
       drawHudOverlay(
         hudCtx,
         hudCanvas.width,
@@ -1055,8 +1088,12 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
         disposeObject3DResources(debugGridOverlay)
         debugGridOverlay = null
       }
+      resetGpuTiming()
+      scenery.dispose()
+      pickupGroup.clear()
+      disposeObject3DResources(scene)
       renderer.dispose()
       hudCanvas.remove()
     }
   }
-} // end function createThreeRenderSystem
+} // end function createBackend

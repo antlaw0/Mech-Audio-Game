@@ -1,3 +1,6 @@
+import { graphicsModes, isGraphicsMode, saveGraphicsMode } from './graphics-settings.js'
+import { registerStaticSonarSprites } from './audio-utils.js'
+import { createSimulationClock, createProfiler, tickMs, reloadPlan } from './timing.js'
 import {
   BOOST_EP_DRAIN_PER_SECOND,
   CANVAS_HEIGHT_LIMIT,
@@ -28,13 +31,13 @@ import {
   spawnEnemyConfigCloseInFront,
   spawnRandomEnemy,
   spawnRandomTankFromConfig,
-  spawnEnemyAtPosition,
+  spawnEnemyAtPosition, spawnEncounter,
   spawnEnemyFromConfigAtPosition,
   spawnPlayerBullet,
   spawnPlayerBulletToward,
   type IncomingDamageType,
   spawnPlayerMissile,
-  syncDynamicFlightHeights,
+  captureEncounters, restoreEncounters, streamEnemies, syncDynamicFlightHeights,
   stepCombatEcsWorld
 } from './combat-ecs.js'
 import { createTargetLockState, updateTargetLock, type LockLevel, type TargetLockUpdate } from './target-lock.js'
@@ -60,7 +63,9 @@ import { accessibilityModeManager } from './accessibility-mode-manager.js'
 import { createMapData } from './map-data.js'
 import { createInputState, createPlayer } from './player-state.js'
 import { isTypingContextActive } from './keyboard-focus.js'
-import { TEST_MAP_NAVIGATION_POIS } from './scene-layout.js'
+import { TEST_MAP_NAVIGATION_POIS, TERRAIN_SIZE } from './scene-layout.js'
+import { createTerrainCache } from './terrain-cache.js'
+import { toChunkKey } from './chunk-coordinates.js'
 import { createSprites } from './sprites.js'
 import { configurePartStatResolver, getFinalPartStats } from '../systems/parts/statResolver.js'
 import { applyPartEffectModifiers, isPartEffectModifierActive, type PartEffectRuntimeContext } from '../systems/parts/effectModifiers.js'
@@ -73,16 +78,16 @@ import { applyFlightEligibilityLoss } from './flight-control-state.js'
 import { consumeUpdateFrameInput } from './frame-input.js'
 import { createWorldMapOverlay } from './world-map-overlay.js'
 import {
-  createWorldCollisionWorld,
+  createStreamedCollision, installCollisionChunk, removeCollisionChunk,
   getWorldCollisionDiagnostics,
   isPlayerBlocked,
   PLAYER_COLLISION_HEIGHT,
   resetWorldCollisionFrameMetrics,
-  setWorldCollisionActiveChunks,
   setWorldCollisionObserverPosition,
   traceWorldHit3D
 } from './world-collision.js'
 import { SURFACE_MATERIAL, resolveWorldSurfaceMaterial } from './surface-material.js'
+import { createPopulation } from './population.js'
 import { createWorldStreamingManager } from './world-streaming.js'
 import { createFrameUpdateScheduler } from './update-scheduler.js'
 import {
@@ -358,7 +363,12 @@ function startTestMap(): void {
   const STARTING_UNIVERSAL_AMMO_QUANTITY = 1200
   const PLAYER_RUNTIME_SAVE_KEY = 'mech.player.runtime.v1'
 
-  type PlayerRuntimeSnapshot = {
+  type EquipmentSave = {
+    loadout?: MechLoadout
+    activeRangedSlot?: WeaponMountSlot
+  } // end EquipmentSave
+  type PlayerRuntimeSnapshot = EquipmentSave & {
+    encounters?: ReturnType<typeof captureEncounters>
     x: number
     y: number
     z: number
@@ -544,54 +554,89 @@ function startTestMap(): void {
   const editorLoopSoundPauseIntervalInput = getInput('editorLoopSoundPauseIntervalMs')
   const editorLoopSoundMaxDistanceInput = getInput('editorLoopSoundMaxDistance')
 
-  const mapData = createMapData()
-  const sprites = createSprites()
-  const collisionWorld = createWorldCollisionWorld(mapData, sprites)
-  const worldStreaming = createWorldStreamingManager({
-    mapData,
-    sprites,
-    mapWidth: MAP_WIDTH,
-    mapHeight: MAP_HEIGHT,
-    config: {
-      chunkSize: 32,
-      activeRadiusChunks: 2,
-      dormantRadiusChunks: 4,
-      maxActivationsPerFrame: 2,
-      maxTransitionsPerFrame: 10
-    }
-  })
+  const startTerrainWorker = (): Worker | undefined => {
+    try {
+      return new Worker(new URL('./terrain-worker.js', import.meta.url), { type: 'module' })
+    } catch { // use the same generator within the main-thread budget
+      return undefined
+    } // end worker initialization
+  } // end startTerrainWorker
+  const terrain = createTerrainCache(startTerrainWorker())
+  const collisionWorld = createStreamedCollision(terrain.read)
+  const player = createPlayer()
   const updateScheduler = createFrameUpdateScheduler({ frameBudgetMs: 6.25 })
   const threeRenderer = createThreeRenderSystem({
     canvas,
     canvasWidth: currentCanvasWidth,
     canvasHeight: currentCanvasHeight,
-    mapData,
-    sprites,
-    chunkSize: 32
-  })
+    readTerrain: terrain.read,
+    chunkSize: TERRAIN_SIZE
+  }) // end renderer
+
+  let sprites: ReturnType<typeof createSprites> = []
+  const entityRadius = 4
+  const worldStreaming = createWorldStreamingManager({
+    mapWidth: MAP_WIDTH,
+    mapHeight: MAP_HEIGHT,
+    config: {
+      chunkSize: TERRAIN_SIZE, activeRadiusChunks: 2, dormantRadiusChunks: entityRadius,
+      maxActivationsPerFrame: 2, maxTransitionsPerFrame: 10
+    }, // end streaming settings
+    terrain: {
+      cache: terrain,
+      budgetMs: 1.5,
+      install: chunk => installCollisionChunk(collisionWorld, chunk),
+      remove: key => removeCollisionChunk(collisionWorld, key),
+      visible(active, dormant) {
+        const keys = new Set([...active, ...dormant])
+        // Keep nearby scenery and sonar complete from the very first frame after relocation.
+        const cx = Math.floor(player.x / TERRAIN_SIZE)
+        const cy = Math.floor(player.y / TERRAIN_SIZE)
+        for (let y = cy - 1; y <= cy + 1; y++) {
+          for (let x = cx - 1; x <= cx + 1; x++) {
+            if (x >= 0 && y >= 0 && x * TERRAIN_SIZE < MAP_WIDTH && y * TERRAIN_SIZE < MAP_HEIGHT) keys.add(toChunkKey(x, y))
+          } // end columns
+        } // end rows
+        threeRenderer.setChunkVisibility(active, [...keys].filter(key => !active.includes(key)))
+        sprites = []
+        for (const key of keys) sprites.push(...terrain.read(key).sprites)
+        registerStaticSonarSprites(sprites)
+      } // end visible
+    } // end streaming hooks
+  }) // end world streaming
+  const terrainReport = (): string[] => {
+    const stats = worldStreaming.getDiagnostics()
+    const r = stats.resources
+    const c = terrain.report()
+    return [
+      'Zone encounters used ' + population.count,
+      'Enemies sleeping ' + combatWorld.sleepingCount + ', pursuing ' + combatWorld.pursuit.size,
+      'Terrain ' + c.mode + ', observer ' + stats.observerChunk.x + ',' + stats.observerChunk.y +
+        ', active ' + stats.activeChunkCount + ', dormant ' + stats.dormantChunkCount + ', buffered ' + r.prefetch,
+      'Resident ' + r.resident + '/' + r.limit + ', loading ' + r.pending + ', retiring ' + r.retiring +
+        ', in flight ' + c.queued + ', ready ' + c.ready + ', probe cache ' + c.probes,
+      'Installed ' + r.installed + ', evicted ' + r.evicted + ', background ' + c.generated + ', synchronous ' + c.misses +
+        ', worker failures ' + c.failures,
+      'Collision meshes ' + collisionWorld.chunkLookup.size + ', triangles ' + collisionWorld.bvhTriangleCount +
+        ', local sonar objects ' + sprites.length + ', session peak streaming ms ' + r.peakMs.toFixed(2)
+    ]
+  } // end terrainReport
 
   const resizeViewport = (): void => {
     const { width: nextWidth, height: nextHeight } = getCanvasDimensions()
-    if (nextWidth === currentCanvasWidth && nextHeight === currentCanvasHeight) {
-      return
-    } // end if viewport size unchanged
-
+    // Centering offsets and display pixel ratio may change even at identical dimensions.
     currentCanvasWidth = nextWidth
     currentCanvasHeight = nextHeight
-    canvas.width = currentCanvasWidth
-    canvas.height = currentCanvasHeight
     threeRenderer.resize(currentCanvasWidth, currentCanvasHeight)
   } // end function resizeViewport
 
   window.addEventListener('resize', resizeViewport)
   const worldMapOverlay = createWorldMapOverlay({
-    mapData,
-    sprites,
+    preview: () => ({ mapData: createMapData(), sprites: createSprites() }),
     pois: TEST_MAP_NAVIGATION_POIS,
     mapWidth: MAP_WIDTH,
     mapHeight: MAP_HEIGHT
   })
-  const player = createPlayer()
   const input = createInputState()
   const updateState = createUpdateState()
   const audio = createAudioController()
@@ -600,7 +645,7 @@ function startTestMap(): void {
   audio.prewarmEnemyAudioAssets()
 
   // Create the pickup world system — manages 3D meshes and audio beacons for
-  // all loose pickups and containers in the world.
+  // resident pickups and containers. The pickup store retains distant items.
   const pickupWorldSystem = createPickupWorldSystem({
     addMesh: (id, obj) => threeRenderer.addPickupMesh(id, obj),
     removeMesh: (id) => threeRenderer.removePickupMesh(id),
@@ -714,6 +759,7 @@ function startTestMap(): void {
   }))
   let activeLoadoutEffectModifiers: PartEffectModifier[] = []
   let activeRangedSlot: WeaponMountSlot = 'RightHand'
+  for (const weapon of weaponLoadout) audio.prepareReload(weapon.reloadDefinition)
   let playerWeapon = weaponLoadout.find((weapon) => weapon.id === 'basic.pistol') ?? weaponLoadout[0]!
   let equippedMeleeWeapon = meleeLoadout[0] ?? null
   let missileLockProgressMs = 0
@@ -749,6 +795,8 @@ function startTestMap(): void {
   let devLastHeatGain = 0
   let devLastEnergyDrain = 0
   let devLastActiveEnergyUseTimeMs = Number.NEGATIVE_INFINITY
+  const profiler = createProfiler()
+  const simulation = createSimulationClock()
   let devFps = 0
   let devPreviousSpeed = 0
   let devApproxAcceleration = 0
@@ -1159,46 +1207,7 @@ function startTestMap(): void {
   }))
   const garageStore = createGarageStore()
 
-  // --- SEED DEFAULT WEAPONS IN GARAGE IF MISSING ---
-  const seedWeaponDefinitionsIfMissing = async (): Promise<void> => {
-    // List of required weapon part IDs
-    const requiredWeaponIds: readonly string[] = ['basic.pistol', 'basic.sword', 'basic.plasma-cannon', 'basic.minigun']
-    const snapshot = garageStore.getSnapshot()
-    const missingIds = requiredWeaponIds.filter((id) => !snapshot.catalog.some((def) => def.id === id))
-    if (missingIds.length > 0) {
-      // Dynamically import the seed catalog (parts.json)
-      const response = await fetch(new URL('../data/parts/parts.json', import.meta.url).toString())
-      if (!response.ok) {
-        return
-      }
-      const seedCatalog = (await response.json()) as PartDefinition[]
-      for (const id of missingIds) {
-        const def = seedCatalog.find((entry: PartDefinition) => entry.id === id)
-        if (def) {
-          garageStore.addDefinition(def)
-        }
-      }
-    }
-  }
-
-  // Seed and equip default weapons after ensuring definitions exist
-  seedWeaponDefinitionsIfMissing().then(() => {
-    const ensureDefaultWeaponEquipped = (slot: WeaponMountSlot, partId: string): void => {
-      const snapshot = garageStore.getSnapshot()
-      let instance = snapshot.inventory.find((inst) => inst.definitionId === partId)
-      if (!instance) {
-        instance = garageStore.createInstanceFromDefinition(partId)
-      }
-      if (snapshot.loadout[slot] !== instance.instanceId) {
-        garageStore.equipToWeaponSlot(slot, instance.instanceId)
-      }
-    }
-    ensureDefaultWeaponEquipped('RightHand', 'basic.pistol')
-    ensureDefaultWeaponEquipped('LeftHand', 'basic.sword')
-    ensureDefaultWeaponEquipped('ShoulderLeft', 'basic.minigun')
-    ensureDefaultWeaponEquipped('ShoulderRight', 'basic.plasma-cannon')
-  })
-
+  // The garage seeds starter equipment only for new inventories.
   configurePartStatResolver({
     getDefinition: garageStore.getDefinition,
     getInstance: garageStore.getInstance
@@ -1481,7 +1490,7 @@ function startTestMap(): void {
 
   const speakSystemAnnouncement = (message: string): void => {
     if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = message
+      setHudText(runtimeDebugSpeechStatusElement, message)
     }
     if (!('speechSynthesis' in window)) {
       return
@@ -1556,7 +1565,7 @@ function startTestMap(): void {
   ): void => {
     const shouldSpeak = options?.speak ?? true
     if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = message
+      setHudText(runtimeDebugSpeechStatusElement, message)
     } // end if runtime speech status element exists
     const cuePaths = Array.isArray(options?.cuePath)
       ? options.cuePath
@@ -1675,14 +1684,8 @@ function startTestMap(): void {
   } // end function getPassiveCoolingRatePerSecond
 
   const getPassiveEnergyDrainPerSecond = (): number => {
-    let totalDrain = 0
-    for (const { slot, part } of getAllDevParts()) {
-      if (!part.online || !AGGREGATE_PART_SLOTS.has(slot)) {
-        continue
-      }
-      totalDrain += Math.max(0, part.energyDrain)
-    }
-    return totalDrain
+    getDevMechStatsSnapshot()
+    return cachedDrain
   } // end function getPassiveEnergyDrainPerSecond
 
   const getEnergyRegenDelayMs = (): number => {
@@ -1884,6 +1887,39 @@ function startTestMap(): void {
     return getUniversalAmmoResource() >= getWeaponReloadCost(weapon)
   } // end function canAffordWeaponReload
 
+  let reloadElapsed = 0
+  let reloadDuration = 0
+  const cancelWeaponReload = (): void => {
+    if (!isReloading) return
+    isReloading = false
+    audio.cancelReload()
+  } // end cancelWeaponReload
+
+  const advanceReload = (ms: number): void => {
+    if (!isReloading) return
+    if (!canUseRangedSubsystem()) {
+      cancelWeaponReload()
+      return
+    } // end offline weapon
+    reloadElapsed += ms
+    if (reloadElapsed + 1e-7 < reloadDuration) {
+      try {
+        audio.updateReload(playerWeapon.reloadDefinition, reloadElapsed, devTimeScale)
+      } catch { // optional audio cannot block ammunition transfer
+        audio.cancelReload()
+      } // end audio update
+      return
+    } // end ongoing reload
+    cancelWeaponReload()
+    const cost = Math.max(0, playerWeapon.ammoResourcePerRound)
+    const missing = Math.max(0, Math.round(playerWeapon.clipSize) - Math.round(playerWeapon.ammoInClip))
+    const rounds = cost > 0 ? Math.min(missing, Math.floor(getUniversalAmmoResource() / cost)) : 0
+    if (rounds > 0) {
+      consumeUniversalAmmoResource(rounds * cost)
+      playerWeapon.ammoInClip = Math.min(playerWeapon.clipSize, playerWeapon.ammoInClip + rounds)
+    } // end ammo transfer
+  } // end advanceReload
+
   const tryStartWeaponReload = (): void => {
     if (isReloading) {
       return
@@ -1911,26 +1947,9 @@ function startTestMap(): void {
     } // end if not enough universal ammo for reload
 
     isReloading = true
-    const reloadWeapon = playerWeapon
-    const reloadWeaponId = playerWeapon.id
-
-    void audio.playWeaponReloadSequence(reloadWeapon.reloadDefinition)
-      .catch(() => undefined)
-      .finally(() => {
-        if (playerWeapon.id === reloadWeaponId && canUseRangedSubsystem()) {
-          const currentAmmoPerRound = Math.max(0, reloadWeapon.ammoResourcePerRound)
-          const currentMissingRounds = Math.max(0, Math.round(reloadWeapon.clipSize) - Math.round(reloadWeapon.ammoInClip))
-          const roundsToLoad = currentAmmoPerRound > 0
-            ? Math.min(currentMissingRounds, Math.floor(getUniversalAmmoResource() / currentAmmoPerRound))
-            : 0
-
-          if (roundsToLoad > 0) {
-            consumeUniversalAmmoResource(roundsToLoad * currentAmmoPerRound)
-            reloadWeapon.ammoInClip = Math.min(reloadWeapon.clipSize, reloadWeapon.ammoInClip + roundsToLoad)
-          }
-        }
-        isReloading = false
-      })
+    reloadElapsed = 0
+    reloadDuration = reloadPlan(playerWeapon.reloadDefinition).duration
+    advanceReload(0)
   } // end function tryStartWeaponReload
 
   const resolveWeaponFromSlot = (slot: WeaponMountSlot): PlayerWeaponDefinition | null => {
@@ -1972,7 +1991,7 @@ function startTestMap(): void {
     }
 
     if (!nextRangedWeapon) {
-      isReloading = false
+      cancelWeaponReload()
       return
     }
 
@@ -1983,7 +2002,7 @@ function startTestMap(): void {
     if (weaponChanged) {
       playerFireCooldownSeconds = 0
       hasPlayedEmptyClipForCurrentTriggerPull = false
-      isReloading = false
+      cancelWeaponReload()
       resetTargetLockState()
       missileLockProgressMs = 0
       missileLockTargetId = null
@@ -2041,6 +2060,7 @@ function startTestMap(): void {
       return
     }
 
+    cancelWeaponReload()
     activeRangedSlot = requestedSlot
     playerWeapon = nextWeapon
     playerFireCooldownSeconds = 0
@@ -2645,9 +2665,6 @@ function startTestMap(): void {
       garageStore.equipToWeaponSlot(targetSlot, instance.instanceId)
     }
 
-    syncGarageLoadoutToDevParts()
-    applySubsystemIntegrityState()
-    syncAuthoritativeMechStats()
     cargoInventory.removeItem(itemId, 1)
     pauseInventoryActionStatus = `Equipped ${selectedDefinition.name}.`
     nextEventTag(`Equipped ${selectedDefinition.name} from inventory part ${itemId}`)
@@ -3711,6 +3728,7 @@ function startTestMap(): void {
 
     if (!isPaused) {
       isPaused = true
+      if (isReloading) audio.cancelReload()
       await audio.ensureAudio()
       uiAudio.play(UiSound.PopupOpen)
       await new Promise<void>((resolve) => {
@@ -3747,6 +3765,7 @@ function startTestMap(): void {
     await audio.resumeAllAudio()
     uiAudio.play(UiSound.PopupClose)
     isPaused = false
+    simulation.reset()
     lastTimeMs = performance.now()
 
     if (pendingSpawnConfig !== null) {
@@ -4155,6 +4174,10 @@ function startTestMap(): void {
   } // end if weapon cancel button exists
 
   const combatWorld = createCombatEcsWorld()
+  const population = createPopulation()
+  const tryEncounter = (entry: import('./population.js').Encounter): boolean =>
+    worldStreaming.getChunkStateAt(entry.x, entry.y) !== 'unloaded' &&
+    spawnEncounter(combatWorld, collisionWorld, player, entry)
 
   // Radar test cluster: 2 tanks + 1 striker placed ~70 units east of player spawn (200, 500),
   // outside engage range but already inside mid-range radar detection range at spawn.
@@ -4322,6 +4345,9 @@ function startTestMap(): void {
     }
 
     const clampedStart = ((Math.floor(cursor) % items.length) + items.length) % items.length
+    if (clampedStart === 0 && maxItems >= items.length) {
+      return { slice: items, nextCursor: 0 } // end full slice
+    } // end no wrapping needed
     const count = Math.max(1, Math.min(items.length, Math.floor(maxItems)))
     const next: T[] = []
     for (let i = 0; i < count; i += 1) {
@@ -4617,7 +4643,7 @@ function startTestMap(): void {
 
     blockedActionSpeechTimestamps.set(id, now)
     if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = `Action blocked: ${message}`
+      setHudText(runtimeDebugSpeechStatusElement, `Action blocked: ${message}`)
     } // end if screen-reader status element exists
     const utterance = new SpeechSynthesisUtterance(message)
     utterance.rate = 1
@@ -4640,7 +4666,7 @@ function startTestMap(): void {
 
     const label = formatSubsystemSpeechLabel(nodeId)
     if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = `Target subsystem: ${label}`
+      setHudText(runtimeDebugSpeechStatusElement, `Target subsystem: ${label}`)
     } // end if screen-reader status element exists
     const utterance = new SpeechSynthesisUtterance(label)
     utterance.rate = 1
@@ -4901,20 +4927,27 @@ function startTestMap(): void {
     }
   } // end function normalizeDevPartState
 
+  // Normalize at load and replacement boundaries. Reads must preserve live part identity.
+  for (const slot of DEV_PART_SLOTS) {
+    devParts.set(slot, normalizeDevPartState(slot, devParts.get(slot)))
+  } // end initial normalization
   const getDevPartState = (slot: DevPartSlot): DevPartState => {
-    const normalized = normalizeDevPartState(slot, devParts.get(slot))
-    devParts.set(slot, normalized)
-    return normalized
+    return devParts.get(slot)!
   } // end function getDevPartState
 
   const getAllDevParts = (): Array<{ slot: DevPartSlot; part: DevPartState }> => {
     return DEV_PART_SLOTS.map((slot) => ({ slot, part: getDevPartState(slot) }))
   } // end function getAllDevParts
 
+  let cachedStats: DevMechStatsSnapshot | undefined
+  let cachedDrain = 0
   const getDevMechStatsSnapshot = (): DevMechStatsSnapshot => {
+  const cargoWeight = cargoInventory.getCargoWeight()
+  if (cachedStats && cachedStats.cargoWeight === cargoWeight) return cachedStats
+  cachedDrain = 0
   const snapshot: DevMechStatsSnapshot = {
     installedPartWeight: 0,
-    cargoWeight: cargoInventory.getCargoWeight(),
+    cargoWeight,
     totalWeight: 0,
     ratedLoad: 0,
     totalPDEF: 0,
@@ -4932,6 +4965,7 @@ function startTestMap(): void {
       continue
     }
 
+    cachedDrain += Math.max(0, part.energyDrain)
     snapshot.installedPartWeight += part.weight
     snapshot.totalPDEF += part.PDEF
     snapshot.totalEDEF += part.EDEF
@@ -4948,11 +4982,11 @@ function startTestMap(): void {
   snapshot.maxEP = Math.max(0, snapshot.maxEP)
   snapshot.maxHeat = Math.max(1, snapshot.maxHeat)
 
+  cachedStats = snapshot
   return snapshot
 } // end function getDevMechStatsSnapshot
 
   const syncAuthoritativeMechStats = (): DevMechStatsSnapshot => {
-    syncGarageLoadoutToDevParts()
     const snapshot = getDevMechStatsSnapshot()
 
     const previousMaxHp = Math.max(0, player.maxHp)
@@ -4968,9 +5002,19 @@ function startTestMap(): void {
     return snapshot
   } // end function syncAuthoritativeMechStats
 
+  const restoreEquipment = (saved: EquipmentSave): void => {
+    if (!saved.loadout) return
+    if (saved.activeRangedSlot && ['RightHand', 'LeftHand', 'ShoulderLeft', 'ShoulderRight'].includes(saved.activeRangedSlot)) {
+      activeRangedSlot = saved.activeRangedSlot
+    } // end selected mount
+    garageStore.restoreLoadout(saved.loadout)
+  } // end restoreEquipment
+
   const savePlayerRuntimeSnapshot = (): boolean => {
     const stats = syncAuthoritativeMechStats()
     const snapshot: PlayerRuntimeSnapshot = {
+      encounters: captureEncounters(combatWorld, population),
+      loadout: garageStore.getSnapshot().loadout, activeRangedSlot,
       x: player.x,
       y: player.y,
       z: player.z ?? 0,
@@ -5012,13 +5056,27 @@ function startTestMap(): void {
       return false
     }
 
+    restoreEquipment(snapshot)
     syncAuthoritativeMechStats()
 
     const x = Number(snapshot.x)
     const y = Number(snapshot.y)
     const z = Number(snapshot.z)
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      placePlayer(x, y, Number.isFinite(z) ? z : (player.z ?? 0))
+      try {
+        placePlayer(x, y, Number.isFinite(z) ? z : (player.z ?? 0))
+      } catch {
+        nextEventTag('Saved location blocked. Using starting position.')
+      } // end safe placement
+    } // end position
+
+    if (snapshot.encounters) {
+      if (restoreEncounters(combatWorld, population, snapshot.encounters)) {
+        streamEnemies(combatWorld, player, TERRAIN_SIZE, entityRadius)
+        latestCombatRender = getCombatRenderState(combatWorld, true)
+      } else {
+        nextEventTag('Invalid encounter save. Using initial encounters.')
+      } // end restore
     }
 
     const hp = Number(snapshot.hp)
@@ -5136,6 +5194,7 @@ function startTestMap(): void {
   const canUseMeleeSubsystem = (): boolean => areDevPartsOperational('LeftArm', 'LeftHand')
 
   const applySubsystemIntegrityState = (): void => {
+    cachedStats = undefined
     for (const { slot, part } of getAllDevParts()) {
       if (part.integrity <= 0) {
         part.online = false
@@ -5147,7 +5206,10 @@ function startTestMap(): void {
         part.maxIntegrity = movementPart.maxIntegrity
       }
     } // end for each part
+    enforceSubsystemControls()
+  } // end applySubsystemIntegrityState
 
+  const enforceSubsystemControls = (): void => {
     if (!canUseMovementSubsystem()) {
       input.moveForward = false
       input.moveBack = false
@@ -5188,7 +5250,7 @@ function startTestMap(): void {
         }
       }
     }
-  } // end function applySubsystemIntegrityState
+  } // end enforceSubsystemControls
 
   const getDevTotalWeight = (): number => {
     return getDevMechStatsSnapshot().totalWeight
@@ -5250,6 +5312,7 @@ function startTestMap(): void {
     runtimeDebugOverlayElement.style.display = visible ? 'block' : 'none'
     runtimeDebugOverlayElement.setAttribute('aria-hidden', visible ? 'false' : 'true')
     isRuntimeDebugOverlayVisible = visible
+    nextDebugRefresh = 0
   } // end function setRuntimeDebugOverlayVisible
 
   const updateHeatState = (): HeatState => {
@@ -5528,6 +5591,7 @@ const applyMovementArchetypeToPart = (
   } // end function getManagedGarageWeight
 
   const syncGarageLoadoutToDevParts = (): void => {
+    cachedStats = undefined
     const snapshot = garageStore.getSnapshot()
     const collectedEffectModifiers: PartEffectModifier[] = []
     const collectDefinitionEffects = (definition: PartDefinition | null): void => {
@@ -5770,25 +5834,28 @@ if (predictedWeight > groundRatedLoad ) {
       },
       getEquipValidation: getGarageEquipValidation,
       uiAudio,
-      onLoadoutChanged: () => {
-        syncGarageLoadoutToDevParts()
-        applySubsystemIntegrityState()
-        syncAuthoritativeMechStats()
-        updatePauseDebugTabs()
-      }
-    })
+      onLoadoutChanged: updatePauseDebugTabs
+    }) // end garage view
+  } // end optional garage controls
 
-    garageStore.subscribe(() => {
-      syncGarageLoadoutToDevParts()
-      applySubsystemIntegrityState()
-      syncAuthoritativeMechStats()
-      if (garageView) {
-        garageView.render()
-      }
-    })
-  }
-
+  // Listen even when the garage UI is absent. A single store notification covers
+  // equipment, chip activation, inventory and catalog changes.
+  garageStore.subscribe(() => {
+    syncGarageLoadoutToDevParts()
+    applySubsystemIntegrityState()
+    syncAuthoritativeMechStats()
+    garageView?.render()
+  }) // end garage subscription
   syncGarageLoadoutToDevParts()
+  applySubsystemIntegrityState()
+
+  const countLockChips = (part: DevPartState): number => {
+    let count = 0
+    for (const effect of part.specialEffects) {
+      if (effect.toLowerCase().startsWith('chip:')) count++
+    } // end effect scan
+    return count
+  } // end countLockChips
 
   const getLockMaxProgressForLevel = (level: LockLevel): number => {
     if (level === 'Bronze') {
@@ -6120,16 +6187,23 @@ const groundRatedLoad = getDevPartState('Movement')?.ratedLoad ?? 0
     return lines
   } // end function getRuntimeDebugOverlayLines
 
+  const setHudText = (element: Element, text: string): void => {
+    if (element.textContent !== text) element.textContent = text
+  } // end setHudText
+  let nextDebugRefresh = 0
   const updateRuntimeDebugOverlay = (): void => {
     if (!(runtimeDebugContentElement instanceof HTMLElement) || !isRuntimeDebugOverlayVisible) {
       return
     } // end if overlay content cannot be updated
 
+    const now = performance.now()
+    if (now < nextDebugRefresh) return
+    nextDebugRefresh = now + 200
     const lines = getRuntimeDebugOverlayLines()
-    runtimeDebugContentElement.textContent = lines.join('\n')
+    setHudText(runtimeDebugContentElement, lines.join('\n'))
 
     if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = `Debug overlay updated. Heat ${Math.round(devCurrentHeat)} of ${Math.round(devMaxHeat)}. Energy ${Math.round(player.ep)} of ${Math.round(player.maxEp)}. Enemies ${devEnemyCount}.`
+      setHudText(runtimeDebugSpeechStatusElement, `Debug overlay updated. Heat ${Math.round(devCurrentHeat)} of ${Math.round(devMaxHeat)}. Energy ${Math.round(player.ep)} of ${Math.round(player.maxEp)}. Enemies ${devEnemyCount}.`)
     } // end if screen-reader status element exists
   } // end function updateRuntimeDebugOverlay
 
@@ -6989,6 +7063,16 @@ return [
       description: 'Toggle placeholder event debug flag.',
       helpPath: ['Console', 'Utility']
     },
+    {
+      syntax: 'stream',
+      description: 'Report terrain generation, loaded collision data, queued work and evictions.',
+      helpPath: ['Console', 'Utility']
+    }, // end streaming help
+    {
+      syntax: 'graphics [audio|minimal|low|standard|enhanced]',
+      description: 'Show or save graphics quality. Audio skips WebGL. Minimal and low reduce resolution and tree detail. Standard caps at 1080p. Enhanced supports high DPI.',
+      helpPath: ['Console', 'Utility']
+    }, // end graphics help
     {
       syntax: 'diagnostics.mode on|off',
       description: 'Enable or disable diagnostics logging and pause-tab output.',
@@ -8232,6 +8316,7 @@ return [
         const requestedWeight = Math.max(0, parseFiniteNumber(value, 'player.set weight'))
         const exoShell = getDevPartState('ExoShell')
         exoShell.weight = requestedWeight
+        cachedStats = undefined
         nextEventTag(`Weight set to ${requestedWeight.toFixed(1)}`)
         return [`player.weight = ${getDevTotalWeight().toFixed(1)}`]
       } // end if setting weight
@@ -8353,7 +8438,7 @@ return [
         const preset = UTILITY2_FLIGHT_PART_PRESETS[partId.toLowerCase()]
         if (preset) {
           const updatedPart = normalizeDevPartState(slot, { ...part, ...preset, online: true })
-          devParts.set(slot, updatedPart)
+          devParts.set(slot, normalizeDevPartState(slot, updatedPart))
         }
       }
       applySubsystemIntegrityState()
@@ -8593,6 +8678,7 @@ return [
           y: player.y,
           z: player.z ?? 0
         },
+        loadout: garageStore.getSnapshot().loadout, activeRangedSlot,
         parts: getAllDevParts().map(({ slot, part }) => ({ slot, part })),
         cargoStacks: cargoInventory.getStacks(),
         overencumbranceThresholds: { ...devOverencumbranceThresholds },
@@ -8613,7 +8699,7 @@ return [
       if (!rawSnapshot) {
         throw new Error(`No build saved with name "${name}".`)
       } // end if snapshot missing
-      const snapshot = JSON.parse(rawSnapshot) as {
+      const snapshot = JSON.parse(rawSnapshot) as EquipmentSave & {
         player?: { hp?: number; ep?: number; heat?: number; maxHeat?: number; x?: number; y?: number; z?: number }
         parts?: Array<{ slot: DevPartSlot; part: DevPartState | undefined }>
         cargoStacks?: Array<{ itemId?: string; quantity?: number }>
@@ -8621,6 +8707,7 @@ return [
         timeScale?: number
         aiEnabled?: boolean
       }
+      restoreEquipment(snapshot)
       if (snapshot.player) {
         if (Number.isFinite(snapshot.player.hp)) {
           player.hp = Math.max(0, Math.min(player.maxHp, snapshot.player.hp ?? player.hp))
@@ -8650,7 +8737,7 @@ return [
             passiveBonuses: Array.isArray(entry.part.passiveBonuses) ? [...entry.part.passiveBonuses] : [],
             activeAbilities: Array.isArray(entry.part.activeAbilities) ? [...entry.part.activeAbilities] : []
           }
-          devParts.set(entry.slot, normalizedPart)
+          devParts.set(entry.slot, normalizeDevPartState(entry.slot, normalizedPart))
         }
       }
       if (Array.isArray(snapshot.cargoStacks)) {
@@ -8683,6 +8770,7 @@ return [
           devOverencumbranceThresholds.extremeMinRatio = Math.max(0, extremeMinRatio)
         }
       }
+      syncGarageLoadoutToDevParts()
       applySubsystemIntegrityState()
       syncAuthoritativeMechStats()
       if (Number.isFinite(snapshot.timeScale)) {
@@ -8714,6 +8802,7 @@ return [
         devParts.set(slot, createPlaceholderPart(slot))
       }
       resetCargoInventoryToDefaults()
+      syncGarageLoadoutToDevParts()
       applySubsystemIntegrityState()
       syncAuthoritativeMechStats()
       nextEventTag('Build reset to placeholder defaults')
@@ -8731,6 +8820,37 @@ return [
       nextEventTag('Garage developer mode disabled')
       return ['dev mode = off']
     } // end if dev mode disabled
+
+    if (command === 'graphics') {
+      if (!args.length) return [threeRenderer.status, 'Modes: ' + graphicsModes.join(', ')]
+      const mode = args[0]?.toLowerCase()
+      if (args.length !== 1 || !isGraphicsMode(mode)) return ['Choose graphics ' + graphicsModes.join(' | ')]
+      threeRenderer.changeMode(mode)
+      profiler.reset()
+      devFps = 0
+      threeRenderer.resetGpuTiming()
+      if (threeRenderer.mode !== mode) return [threeRenderer.status]
+      return [threeRenderer.status, saveGraphicsMode(mode) ? 'Saved for next launch.' : 'Session only. Storage unavailable.']
+    } // end graphics
+    if (normalizedCommand === 'perf reset' || normalizedCommand === 'perf graphics off' || normalizedCommand === 'perf graphics on') {
+      if (normalizedCommand !== 'perf reset') threeRenderer.toggle(normalizedCommand.endsWith(' on'))
+      profiler.reset()
+      devFps = 0
+      threeRenderer.resetGpuTiming()
+      return ['Performance samples cleared. ' + threeRenderer.status]
+    } // end diagnostics control
+    if (normalizedCommand === 'stream') return terrainReport()
+    if (normalizedCommand === 'perf') {
+      const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory
+      const stats = threeRenderer.performanceReport()
+      const sound = audio.getAudioDiagnostics()
+      return [
+        ...profiler.report(), ...terrainReport(), ...stats,
+        '3D graphics ' + (threeRenderer.enabled ? 'on' : 'off') + ', enemies ' + devEnemyCount + ', projectiles ' + devProjectileCount,
+        'Enemy audio runtimes ' + sound.activeEnemyRuntimes + ', occlusion emitters ' + sound.occlusionEmitters,
+        'JS heap MiB ' + (memory ? (memory.usedJSHeapSize / 1048576).toFixed(1) : 'unavailable')
+      ]
+    } // end performance report
 
     if (normalizedCommand === 'fpsmode on') {
       setDebugFpsModeEnabled(true)
@@ -9082,6 +9202,14 @@ return [
         .filter((entry) => entry.startsWith(`dev ${suffix}`.trim()))
     } // end if completing dev commands
 
+    if (currentCommand === 'graphics') {
+      return graphicsModes.map(mode => 'graphics ' + mode).filter(entry => entry.startsWith(tokens.join(' ').toLowerCase()))
+    } // end graphics suggestions
+    if (currentCommand === 'perf') {
+      return ['perf', 'perf reset', 'perf graphics on', 'perf graphics off']
+        .filter(entry => entry.startsWith(tokens.join(' ').toLowerCase()))
+    } // end performance completion
+
     if (currentCommand === 'fpsmode') {
       const suffix = tokens.slice(1).join(' ').toLowerCase()
       return ['fpsmode on', 'fpsmode off']
@@ -9118,6 +9246,9 @@ return [
     help: () => [
       'window.mechDev.getState()',
       'window.mechDev.dumpMovement()',
+      'graphics audio | minimal | low | standard | enhanced',
+      'stream',
+      'perf | perf reset | perf graphics off | perf graphics on',
       'window.mechDev.execute("FPSmode on")',
       'window.mechDev.execute("set audio.enemies.volume 0.4")',
       'window.mechDev.execute("set audio.energy.volume 1.6")',
@@ -9165,91 +9296,23 @@ return [
     }
   }
 
-  const gameLoop = (timestampMs: number): void => {
-    const baseDeltaSeconds = Math.min((timestampMs - lastTimeMs) / 1000, 0.05)
-    lastTimeMs = timestampMs
-    const deltaSeconds = baseDeltaSeconds * devTimeScale
-
-    const targetFrameTimeMs = 1000 / Math.max(30, devFps > 0 ? devFps : 60)
-    const frameBudgetMs = Math.min(8.5, Math.max(3.5, targetFrameTimeMs * 0.4))
+  let pendingAudioSeconds = 0
+  const simulate = (timestampMs: number, present: boolean, frameSeconds: number): void => {
+    const deltaSeconds = tickMs / 1000
+    const frameBudgetMs = tickMs * 0.4
     updateScheduler.beginFrame({
       deltaSeconds,
       nowMs: timestampMs,
       frameBudgetMs
     })
 
-    worldStreaming.beginFrame()
     resetWorldCollisionFrameMetrics(collisionWorld)
     setWorldCollisionObserverPosition(collisionWorld, player.x, player.y)
-
-    const movementDeltaToPrevious = Math.hypot(player.x - previousPlayerX, player.y - previousPlayerY)
-    const streamingIntervalFrames = movementDeltaToPrevious > 0.08 ? 1 : 2
-    updateScheduler.runTask({
-      id: 'environment.chunk-streaming',
-      priority: movementDeltaToPrevious > 0.2 ? 'high' : 'medium',
-      intervalFrames: streamingIntervalFrames,
-      maxDeferralFrames: 4,
-      run: () => {
-        trace.emit({
-          domain: 'scene-transitions',
-          event: 'enter',
-          payload: {
-            frame: updateScheduler.getFrameIndex(),
-            playerX: player.x,
-            playerY: player.y
-          }
-        })
-        worldStreaming.update(player.x, player.y)
-        const activeChunkKeys = worldStreaming.getActiveChunkKeys()
-        const dormantChunkKeys = worldStreaming.getDormantChunkKeys()
-        setWorldCollisionActiveChunks(collisionWorld, activeChunkKeys)
-        threeRenderer.setChunkVisibility(activeChunkKeys, dormantChunkKeys)
-        trace.emit({
-          domain: 'scene-transitions',
-          event: 'exit',
-          payload: {
-            frame: updateScheduler.getFrameIndex(),
-            activeChunks: activeChunkKeys.length,
-            dormantChunks: dormantChunkKeys.length
-          }
-        })
-      }
-    })
-
-    const activeChunkKeys = worldStreaming.getActiveChunkKeys()
-    const dormantChunkKeys = worldStreaming.getDormantChunkKeys()
-    setWorldCollisionActiveChunks(collisionWorld, activeChunkKeys)
-    threeRenderer.setChunkVisibility(activeChunkKeys, dormantChunkKeys)
-    applySubsystemIntegrityState()
+    profiler.mark('Streaming')
+    enforceSubsystemControls()
     syncAuthoritativeMechStats()
-
-    if (baseDeltaSeconds > 0) {
-      const sampledFps = 1 / baseDeltaSeconds
-      devFps = devFps <= 0 ? sampledFps : (devFps * 0.9) + (sampledFps * 0.1)
-    } // end if FPS sample is valid
-
-    if (input.toggleWorldMapPending) {
-      input.toggleWorldMapPending = false
-      if (activeMeleeDash === null) {
-        isWorldMapVisible = !isWorldMapVisible
-        worldMapOverlay.setVisible(isWorldMapVisible)
-      }
-    } // end if world map visibility changed
-
-    if (isPaused) {
-      updateRuntimeDebugOverlay()
-      updatePauseDebugTabs()
-      if (isWorldMapVisible) {
-        const pausedCombatRender = getCombatRenderState(combatWorld)
-        worldMapOverlay.renderFrame({
-          player,
-          enemies: pausedCombatRender.enemies,
-          tanks: pausedCombatRender.tanks
-        })
-      } // end if world map remains visible while paused
-      requestAnimationFrame(gameLoop)
-      return
-    } // end if game paused
+    profiler.mark('Equipment')
+    advanceReload(tickMs)
 
     if (isDebugFpsModeEnabled) {
       // Ghost FPS movement — direct position update bypassing mech physics and footstep sounds
@@ -9268,7 +9331,7 @@ return [
       clearDebugFlycamBlockedInputs()
     } // end if debug FPS flycam should suppress mech control state
 
-    playerFireCooldownSeconds = Math.max(0, playerFireCooldownSeconds - deltaSeconds)
+    playerFireCooldownSeconds = playerFireCooldownSeconds <= deltaSeconds + 1e-9 ? 0 : playerFireCooldownSeconds - deltaSeconds
     playerMeleeCooldownSeconds = Math.max(0, playerMeleeCooldownSeconds - deltaSeconds)
 
     if (activeMeleeDash !== null) {
@@ -9694,8 +9757,8 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
 
     // Update 3D pickup world objects (meshes + audio beacons)
     pickupWorldSystem.update(
-      pickupSystem.listLoosePickups(),
-      pickupSystem.listContainers(),
+      pickupSystem.listLoosePickups().filter(item => worldStreaming.getChunkStateAt(item.position.x, item.position.y) !== 'unloaded'),
+      pickupSystem.listContainers().filter(item => worldStreaming.getChunkStateAt(item.position.x, item.position.y) !== 'unloaded'),
       deltaSeconds,
       devPickupBeaconMaxDistance,
       devPickupBeaconIntervalSeconds
@@ -9831,15 +9894,15 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     let frameIncomingHeatGain = 0
     let frameIncomingDamageTypes = new Set<IncomingDamageType>()
 
+    streamEnemies(combatWorld, player, TERRAIN_SIZE, entityRadius)
+    if (devAiEnabled) population.update(deltaSeconds, player.x, player.y, tryEncounter)
+    let combatCounts: ReturnType<typeof getCombatEntityCounts> | undefined
+    profiler.mark('Movement and player state')
     if (devAiEnabled) {
-      const aiCadenceFrames = devEnemyCount > 36 ? 3 : devEnemyCount > 16 ? 2 : 1
-      const aiSliceModulo = aiCadenceFrames >= 3 ? 3 : 2
-      const schedulerFrameIndex = updateScheduler.getFrameIndex()
-
       updateScheduler.runTask({
         id: 'ai.combat-ecs',
-        priority: aiCadenceFrames > 1 ? 'high' : 'critical',
-        intervalFrames: aiCadenceFrames,
+        priority: 'critical',
+        intervalFrames: 1,
         maxDeferralFrames: 3,
         run: () => {
           trace.emit({
@@ -9847,7 +9910,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             event: 'enter',
             payload: {
               frame: updateScheduler.getFrameIndex(),
-              cadenceFrames: aiCadenceFrames
+              cadenceFrames: 1
             }
           })
           trace.emit({
@@ -9868,40 +9931,17 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             frameIncomingHeatGain += applyIncomingDamageHeatGain(appliedAmount, normalizedType)
             frameIncomingDamageTypes.add(normalizedType)
           }, {
-            shouldSimulateTank: (x, y) => {
-              if (!worldStreaming.isPositionActive(x, y)) {
-                return false
-              }
-              const distanceToPlayer = Math.hypot(x - player.x, y - player.y)
-              if (distanceToPlayer <= 26) {
-                return true
-              }
-              const bucketKey = Math.abs((Math.floor(x) * 31) + (Math.floor(y) * 17))
-              return (bucketKey + schedulerFrameIndex) % aiSliceModulo === 0
-            },
-            shouldSimulateProjectile: (x, y) => {
-              const chunkState = worldStreaming.getChunkStateAt(x, y)
-              if (chunkState === 'unloaded') {
-                return false
-              }
-              if (chunkState === 'active') {
-                return true
-              }
-              const distanceToPlayer = Math.hypot(x - player.x, y - player.y)
-              if (distanceToPlayer <= 26) {
-                return true
-              }
-              const bucketKey = Math.abs((Math.floor(x) * 13) + (Math.floor(y) * 29))
-              return (bucketKey + schedulerFrameIndex) % 2 === 0
-            }
+            shouldSimulateTank: (x, y) => worldStreaming.isPositionActive(x, y),
+            shouldSimulateProjectile: (x, y) => worldStreaming.isInSimulationRange(x, y)
           })
+          combatCounts = getCombatEntityCounts(combatWorld)
           trace.emit({
             domain: 'combat',
             event: 'exit',
             payload: {
               frame: updateScheduler.getFrameIndex(),
-              enemies: getCombatEntityCounts(combatWorld).enemies,
-              projectiles: getCombatEntityCounts(combatWorld).projectiles
+              enemies: combatCounts.enemies,
+              projectiles: combatCounts.projectiles
             }
           })
           trace.emit({
@@ -9909,7 +9949,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             event: 'exit',
             payload: {
               frame: updateScheduler.getFrameIndex(),
-              cadenceFrames: aiCadenceFrames
+              cadenceFrames: 1
             }
           })
         }
@@ -9946,14 +9986,14 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       nextEventTag(`Player took ${devLastDamageAmount.toFixed(1)} incoming damage (+${devLastHeatGain.toFixed(1)} heat)`)
     } // end if player took damage this frame
 
-    const combatCounts = getCombatEntityCounts(combatWorld)
+    combatCounts ??= getCombatEntityCounts(combatWorld)
     devEnemyCount = combatCounts.enemies
     devProjectileCount = combatCounts.projectiles
 
     devTimers.set('player.fireCooldown', playerFireCooldownSeconds)
     devTimers.set('player.meleeCooldown', playerMeleeCooldownSeconds)
     devTimers.set('player.meleeDash', activeMeleeDash?.remainingSeconds ?? 0)
-    devTimers.set('weapon.reload', isReloading ? 1 : 0)
+    devTimers.set('weapon.reload', isReloading ? (reloadDuration - reloadElapsed) / 1000 : 0)
     devTimers.set('missile.lockProgressMs', missileLockProgressMs)
 
     audio.updatePlayerHealthStatusAudio(deltaSeconds, player.hp / Math.max(1, player.maxHp))
@@ -9964,11 +10004,11 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
     updateScheduler.runTask({
       id: 'environment.combat-render-state',
-      priority: 'high',
-      intervalFrames: devEnemyCount > 40 ? 2 : 1,
+      priority: 'critical',
+      intervalFrames: 1,
       maxDeferralFrames: 2,
       run: () => {
-        latestCombatRender = getCombatRenderState(combatWorld)
+        latestCombatRender = getCombatRenderState(combatWorld, true)
       }
     })
     const combatRender = latestCombatRender
@@ -9980,13 +10020,17 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     }
     worldStreaming.recordRenderedEntities(combatRenderForDisplay.enemies.length + combatRenderForDisplay.tanks.length)
     worldStreaming.recordProjectileUpdates(combatRenderForDisplay.bullets.length)
-    worldStreaming.recordSimulatedAi(combatRenderForDisplay.tanks.filter((tank) => worldStreaming.isPositionActive(tank.x, tank.y) && tank.alive).length)
-
-    // --- Target lock evaluation ---
-    const lockTargets: TargetableEnemyRender[] = [
-      ...combatRenderForDisplay.enemies,
-      ...combatRenderForDisplay.tanks
-    ].filter((entry) => worldStreaming.isPositionActive(entry.x, entry.y))
+    const lockTargets: TargetableEnemyRender[] = []
+    for (const enemy of combatRenderForDisplay.enemies) {
+      if (worldStreaming.isPositionActive(enemy.x, enemy.y)) lockTargets.push(enemy)
+    } // end active enemies
+    let activeTanks = 0
+    for (const tank of combatRenderForDisplay.tanks) {
+      if (!combatWorld.pursuit.has(tank.id) && !worldStreaming.isPositionActive(tank.x, tank.y)) continue
+      lockTargets.push(tank)
+      if (tank.alive) activeTanks++
+    } // end active tanks
+    worldStreaming.recordSimulatedAi(activeTanks)
     activeTargetTypeCounts.clear()
     activeAnnouncementTargets.clear()
     for (const target of lockTargets) {
@@ -10017,10 +10061,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     const headTrackingStabilityBase = Math.max(0.4, normalizedHeadRange * 0.95)
     const computerLockMultiplier = Math.max(0.4, computerPart.lockOn ?? 1)
     const utilitySensorStrength = Math.max(0.5, utilityPart.sensorStrength ?? 1)
-    const lockChipCount = [computerPart, utilityPart].reduce((total, part) => {
-      const partChipCount = part.specialEffects.filter((effect) => effect.toLowerCase().startsWith('chip:')).length
-      return total + partChipCount
-    }, 0)
+    const lockChipCount = countLockChips(computerPart) + countLockChips(utilityPart)
     const chipLockMultiplier = 1 + (Math.min(4, lockChipCount) * 0.06)
     const isHeadOperational = isDevPartOperational('Head')
     const maxLockLevel: LockLevel = isHeadOperational ? 'Platinum' : 'Silver'
@@ -10045,7 +10086,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
     updateScheduler.runTask({
       id: 'targeting.refinement',
-      priority: targetingHotState ? 'high' : 'medium',
+      priority: 'critical',
       intervalFrames: targetingHotState ? 1 : 2,
       maxDeferralFrames: 3,
       eventToken: targetingScheduleEventToken,
@@ -10072,11 +10113,11 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     if (lockUpdate.currentTargetId !== currentTargetId) {
       currentTargetId = lockUpdate.currentTargetId
       pendingTargetId = lockUpdate.currentTargetId
-      pendingTargetStartTime = performance.now()
+      pendingTargetStartTime = timestampMs
     } // end if selected target changed
 
     if (pendingTargetId !== null) {
-      const elapsed = performance.now() - pendingTargetStartTime
+      const elapsed = timestampMs - pendingTargetStartTime
       if (elapsed >= TARGET_ANNOUNCEMENT_STABILITY_MS) {
         evaluateTargetAnnouncement(pendingTargetId)
         pendingTargetId = null
@@ -10102,8 +10143,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     // Find current target's position for 3D panning
     let targetPos = undefined
     if (lockUpdate.currentTargetId !== null) {
-      const renderState = getCombatRenderState(combatWorld)
-      const target = renderState.enemies.find(e => e.id === lockUpdate.currentTargetId)
+      const target = combatRender.enemies.find(e => e.id === lockUpdate.currentTargetId)
       if (target) {
         targetPos = { x: target.x, y: target.y, z: 0 }
       }
@@ -10723,6 +10763,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       } // end if melee weapon is equipped and ready
     } // end if melee input was pressed
 
+    profiler.mark('Combat and targeting')
     const playerAudioState = {
       position: { x: player.x, y: player.y, z: player.z ?? 0 },
       angle: player.angle,
@@ -10749,9 +10790,9 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       loopSoundPauseIntervalMs: tank.loopSoundPauseIntervalMs,
       stopLoopSoundWhileStationary: tank.stopLoopSoundWhileStationary
     }))
-    const prioritizedEnemyAudioStates = enemyAudioStates.filter((enemy) => {
+    const prioritizedEnemyAudioStates = enemyAudioStates.filter((enemy, index) => {
       const isActiveChunk = worldStreaming.isPositionActive(enemy.position.x, enemy.position.y)
-      if (isActiveChunk) {
+      if (isActiveChunk || combatWorld.pursuit.has(combatRenderForDisplay.tanks[index]!.id)) {
         return true
       }
       const distanceToPlayer = Math.hypot(enemy.position.x - player.x, enemy.position.y - player.y, enemy.position.z - (player.z ?? 0))
@@ -10797,6 +10838,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     const audioEmitterSlice = sliceWrapped(prioritizedEnemyAudioStates, ambienceSliceCursor, emittersPerAudioSlice)
     ambienceSliceCursor = audioEmitterSlice.nextCursor
 
+    pendingAudioSeconds += deltaSeconds
     updateScheduler.runTask({
       id: 'audio.occlusion-and-runtime',
       priority: prioritizedEnemyAudioStates.length > 0 ? 'high' : 'low',
@@ -10806,19 +10848,21 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       queueSize: prioritizedEnemyAudioStates.length,
       run: () => {
         audio.updateFrameAudio(
-          deltaSeconds,
+          pendingAudioSeconds,
           playerAudioState,
           audioEmitterSlice.slice,
           collisionWorld,
-          sprites
+          sprites,
+          prioritizedEnemyAudioStates
         )
-      }
+        pendingAudioSeconds = 0
+      } // end audio update
     })
 
     const audioDiagnostics = audio.getAudioDiagnostics()
     worldStreaming.recordAudioNodes(audioDiagnostics.activeEnemyRuntimes + audioDiagnostics.occlusionEmitters)
     worldStreaming.recordEffectUpdates(
-      combatRenderForDisplay.bullets.filter((bullet) => bullet.kind === 'rocket' || bullet.kind === 'missile').length
+      combatRenderForDisplay.bullets.reduce((count, bullet) => count + Number(bullet.kind === 'rocket' || bullet.kind === 'missile'), 0)
       + combatRenderForDisplay.missileExplosions.length
     )
     trace.emit({
@@ -10831,6 +10875,12 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       }
     })
 
+    profiler.mark('Spatial audio')
+    previousPlayerX = player.x
+    previousPlayerY = player.y
+    previousPlayerZ = player.z ?? 0
+    profiler.add('Collision rays (included above)', collisionWorld.frameMetric.raycastTotalMs)
+    if (!present) return
     if (awarenessStatusElement) {
       const rateOfFireLabel = playerWeapon.fireRateCooldownSeconds > 0
         ? `${(1 / playerWeapon.fireRateCooldownSeconds).toFixed(2)}/s`
@@ -10840,14 +10890,14 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       const meleeDamage = equippedMeleeWeapon ? getEffectiveMeleeDamagePerSwing() : 0
       const meleeRate = equippedMeleeWeapon?.meleeCooldownSeconds
       const meleeRange = equippedMeleeWeapon?.reach ?? 0
-      if (awarenessWeaponNameElement) awarenessWeaponNameElement.textContent = `${playerWeapon.name} | R: ${meleeName}`
-      if (awarenessWeaponTypeElement) awarenessWeaponTypeElement.textContent = `${playerWeapon.weaponType} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}`
-      if (awarenessWeaponDamageElement) awarenessWeaponDamageElement.textContent = `${rangedDamage} | ${meleeDamage}`
-      if (awarenessWeaponRateElement) awarenessWeaponRateElement.textContent = `${rateOfFireLabel} | ${isReloading ? 'Reloading...' : `${meleeRate?.toFixed(2) ?? '0.00'}s`}`
-      if (awarenessWeaponRangeElement) awarenessWeaponRangeElement.textContent = `${playerWeapon.maxRange.toFixed(1)} | ${meleeRange.toFixed(1)}`
-      if (awarenessWeaponProjectilesElement) awarenessWeaponProjectilesElement.textContent = `${playerWeapon.projectileCount} | reload ${getWeaponReloadCost(playerWeapon)}`
-      if (awarenessWeaponSpreadElement) awarenessWeaponSpreadElement.textContent = `${playerWeapon.spreadDegrees.toFixed(1)}°`
-      if (awarenessWeaponAccuracyElement) awarenessWeaponAccuracyElement.textContent = `${(playerWeapon.accuracy * 100).toFixed(1)}%`
+      if (awarenessWeaponNameElement) setHudText(awarenessWeaponNameElement, `${playerWeapon.name} | R: ${meleeName}`)
+      if (awarenessWeaponTypeElement) setHudText(awarenessWeaponTypeElement, `${playerWeapon.weaponType} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}`)
+      if (awarenessWeaponDamageElement) setHudText(awarenessWeaponDamageElement, `${rangedDamage} | ${meleeDamage}`)
+      if (awarenessWeaponRateElement) setHudText(awarenessWeaponRateElement, `${rateOfFireLabel} | ${isReloading ? 'Reloading...' : `${meleeRate?.toFixed(2) ?? '0.00'}s`}`)
+      if (awarenessWeaponRangeElement) setHudText(awarenessWeaponRangeElement, `${playerWeapon.maxRange.toFixed(1)} | ${meleeRange.toFixed(1)}`)
+      if (awarenessWeaponProjectilesElement) setHudText(awarenessWeaponProjectilesElement, `${playerWeapon.projectileCount} | reload ${getWeaponReloadCost(playerWeapon)}`)
+      if (awarenessWeaponSpreadElement) setHudText(awarenessWeaponSpreadElement, `${playerWeapon.spreadDegrees.toFixed(1)}°`)
+      if (awarenessWeaponAccuracyElement) setHudText(awarenessWeaponAccuracyElement, `${(playerWeapon.accuracy * 100).toFixed(1)}%`)
     } // end if weapon info element exists
 
     if (sonarStatusElement) {
@@ -10855,53 +10905,52 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       const destinationLabel = destinationPoi
         ? `${destinationPoi.name}, ${Math.hypot(destinationPoi.position.x - player.x, destinationPoi.position.y - player.y).toFixed(1)}`
         : 'None'
-      if (sonarCoordinatesElement) sonarCoordinatesElement.textContent = `X ${centered.x.toFixed(1)}, Y ${centered.y.toFixed(1)}`
-      if (sonarRadarRangeElement) sonarRadarRangeElement.textContent = AUDIO_NAVIGATION_CONFIG.radarDetectionRange.toFixed(0)
-      if (sonarDestinationElement) sonarDestinationElement.textContent = destinationLabel
+      if (sonarCoordinatesElement) setHudText(sonarCoordinatesElement, `X ${centered.x.toFixed(1)}, Y ${centered.y.toFixed(1)}`)
+      if (sonarRadarRangeElement) setHudText(sonarRadarRangeElement, AUDIO_NAVIGATION_CONFIG.radarDetectionRange.toFixed(0))
+      if (sonarDestinationElement) setHudText(sonarDestinationElement, destinationLabel)
     } // end if coordinate/radar/destination element exists
 
     const hpPercent = Math.max(0, Math.min(100, Math.round((player.hp / Math.max(1, player.maxHp)) * 100)))
     const epPercent = Math.max(0, Math.min(100, Math.round((player.ep / Math.max(1, player.maxEp)) * 100)))
     const heatPercent = Math.max(0, Math.min(100, Math.round((devCurrentHeat / Math.max(1, devMaxHeat)) * 100)))
     if (playerNameElement) {
-      playerNameElement.textContent = player.name
+      setHudText(playerNameElement, player.name)
     } // end if player name element exists
     if (hpBarLabelElement) {
-      hpBarLabelElement.textContent = `${Math.round(player.hp)} / ${Math.round(player.maxHp)}`
+      setHudText(hpBarLabelElement, `${Math.round(player.hp)} / ${Math.round(player.maxHp)}`)
     } // end if HP label element exists
     if (epBarLabelElement) {
-      epBarLabelElement.textContent = `${Math.round(player.ep)} / ${Math.round(player.maxEp)}`
+      setHudText(epBarLabelElement, `${Math.round(player.ep)} / ${Math.round(player.maxEp)}`)
     } // end if EP label element exists
     if (heatBarLabelElement) {
-      heatBarLabelElement.textContent = `${Math.round(devCurrentHeat)} / ${Math.round(devMaxHeat)}`
+      setHudText(heatBarLabelElement, `${Math.round(devCurrentHeat)} / ${Math.round(devMaxHeat)}`)
     } // end if heat label element exists
     if (ammoResourceLabelElement) {
-      ammoResourceLabelElement.textContent = `${Math.round(getUniversalAmmoResource())} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}${isReloading ? ' | RELOADING' : ''}`
+      setHudText(ammoResourceLabelElement, `${Math.round(getUniversalAmmoResource())} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}${isReloading ? ' | RELOADING' : ''}`)
     } // end if universal ammo label exists
     if (hpBarFillElement instanceof HTMLElement) {
-      hpBarFillElement.style.width = `${hpPercent}%`
+      if (hpBarFillElement.style.width !== `${hpPercent}%`) hpBarFillElement.style.width = `${hpPercent}%`
     } // end if HP fill element exists
     if (epBarFillElement instanceof HTMLElement) {
-      epBarFillElement.style.width = `${epPercent}%`
+      if (epBarFillElement.style.width !== `${epPercent}%`) epBarFillElement.style.width = `${epPercent}%`
     } // end if EP fill element exists
     if (heatBarFillElement instanceof HTMLElement) {
-      heatBarFillElement.style.width = `${heatPercent}%`
+      if (heatBarFillElement.style.width !== `${heatPercent}%`) heatBarFillElement.style.width = `${heatPercent}%`
     } // end if heat fill element exists
 
     updateRuntimeDebugOverlay()
 
-    previousPlayerX = player.x
-    previousPlayerY = player.y
-    previousPlayerZ = player.z ?? 0
+    profiler.mark('Interface')
     const muzzleFlashAlpha = updateState.muzzleFlashTimer / MUZZLE_FLASH_DURATION
 
-    if (!isWorldMapVisible) {
+    if (threeRenderer.enabled && !isWorldMapVisible) {
+      profiler.draw()
       threeRenderer.renderFrame({
         enemies: combatRenderForDisplay.enemies,
         tanks: combatRenderForDisplay.tanks,
         bullets: combatRenderForDisplay.bullets,
         missileExplosions: combatRenderForDisplay.missileExplosions,
-        deltaSeconds,
+        deltaSeconds: frameSeconds,
         player,
         muzzleFlashAlpha,
         lockedTankId: targetLockState.currentTargetId,
@@ -10912,19 +10961,56 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       worldStreaming.recordDrawCalls(rendererDiagnostics.drawCalls)
     } // end if map overlay is hidden
 
-    const frameCollisionDiagnostics = getWorldCollisionDiagnostics(collisionWorld)
-    worldStreaming.recordRaycasts(frameCollisionDiagnostics.frame.raycastCount)
+    worldStreaming.recordRaycasts(collisionWorld.frameMetric.raycastCount)
 
-    worldMapOverlay.renderFrame({
-      player,
-      enemies: combatRender.enemies,
-      tanks: combatRender.tanks
-    })
+    if (isWorldMapVisible) {
+      const overview = combatWorld.sleepingCount ? getCombatRenderState(combatWorld) : combatRender
+      worldMapOverlay.renderFrame({ player, enemies: overview.enemies, tanks: overview.tanks })
+    } // end visible overview
 
+    profiler.mark('Render CPU including submission')
+  } // end simulate
+
+  document.addEventListener('visibilitychange', () => {
+    simulation.reset()
+    if (isReloading) audio.cancelReload()
+    lastTimeMs = performance.now()
+  }) // end visibility reset
+
+  const gameLoop = (timestampMs: number): void => {
+    const elapsedMs = Math.max(0, timestampMs - lastTimeMs)
+    lastTimeMs = timestampMs
+    if (input.toggleWorldMapPending) {
+      input.toggleWorldMapPending = false
+      if (activeMeleeDash === null) {
+        isWorldMapVisible = !isWorldMapVisible
+        worldMapOverlay.setVisible(isWorldMapVisible)
+      } // end map change
+    } // end toggle
+    if (isPaused || document.hidden || devTimeScale === 0) {
+      simulation.reset()
+      if (devTimeScale === 0 && isReloading) audio.cancelReload()
+      if (!document.hidden) {
+        updateRuntimeDebugOverlay()
+        // Pause panels refresh on open, tab changes and commands.
+        if (isWorldMapVisible) {
+          const state = getCombatRenderState(combatWorld)
+          worldMapOverlay.renderFrame({ player, enemies: state.enemies, tanks: state.tanks })
+        } // end paused map
+      } // end visible
+    } else if (elapsedMs > 0) { // active gameplay
+      profiler.begin(elapsedMs)
+      // A single streaming budget per animation callback, even during catch-up ticks.
+      worldStreaming.beginFrame()
+      worldStreaming.update(player.x, player.y)
+      const result = simulation.advance(elapsedMs, devTimeScale, simulate)
+      profiler.finish(result.count, result.dropped)
+      devFps = profiler.fps
+    } // end gameplay
     requestAnimationFrame(gameLoop)
   } // end function gameLoop
 
-  // Load persisted runtime player state (position and vitals) before gameplay starts.
+  // Restore the player and encounters before the first simulation tick.
   loadPlayerRuntimeSnapshot()
 
   requestAnimationFrame((timestampMs) => {

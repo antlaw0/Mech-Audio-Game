@@ -313,15 +313,7 @@ export function bindInput(
 
 
 
-    if (
-      matchesBoundControl(event, 'selectRightHand') ||
-      matchesBoundControl(event, 'selectLeftHand') ||
-      matchesBoundControl(event, 'selectShoulderLeft') ||
-      matchesBoundControl(event, 'selectShoulderRight')
-    ) {
-      input.selectedWeaponSlot = null
-    } // end if Digit key released
-
+    // Weapon selection is consumed once by simulation, even for sub-frame taps.
     if (matchesBoundControl(event, 'speakEnergy')) {
       input.speakEpPending = false
     } // end if speakEnergy

@@ -1,3 +1,4 @@
+import { TERRAIN_SIZE, type TerrainChunk } from './scene-layout.js'
 import * as THREE from 'three'
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh'
 import { MAP_HEIGHT, MAP_WIDTH } from './constants.js'
@@ -8,7 +9,7 @@ export const WORLD_WALL_HEIGHT = 3.2
 export const PLAYER_COLLISION_HEIGHT = 1.7
 export const PLAYER_EYE_HEIGHT = 0.66
 
-const WORLD_COLLISION_CHUNK_SIZE = 32
+const WORLD_COLLISION_CHUNK_SIZE = TERRAIN_SIZE
 const COLLISION_RAY_EPSILON = 0.0001
 const TERRAIN_RAY_START_PADDING = 0.6
 
@@ -122,14 +123,15 @@ interface DebugRaySample {
 type DebugRayVisualizationHook = (sample: DebugRaySample) => void
 
 type BufferGeometryWithBvh = THREE.BufferGeometry & {
-  computeBoundsTree?: (options?: { maxLeafTris?: number }) => void
+  computeBoundsTree?: (options?: { maxLeafSize?: number, indirect?: boolean }) => void
   disposeBoundsTree?: () => void
 }
 
 export interface WorldCollisionWorld {
   walls: WallCollider[]
   roundObstacles: RoundCollider[]
-  wallSet: Set<number>
+  wallSet: Pick<Set<number>, 'has'>
+  terrain?: (key: string) => TerrainChunk
   chunks: CollisionChunk[]
   chunkSize: number
   maxObstacleHeight: number
@@ -312,7 +314,7 @@ function isWallCellFilled(world: WorldCollisionWorld, col: number, row: number):
   return world.wallSet.has(row * MAP_WIDTH + col)
 }
 
-function getChunksInAabb(world: WorldCollisionWorld, xMin: number, xMax: number, yMin: number, yMax: number): CollisionChunk[] {
+function getChunksInAabb(world: WorldCollisionWorld, cold: TerrainChunk[], xMin: number, xMax: number, yMin: number, yMax: number): CollisionChunk[] {
   const chunkXMin = toChunkCoordinate(xMin, world.chunkSize)
   const chunkXMax = toChunkCoordinate(xMax, world.chunkSize)
   const chunkYMin = toChunkCoordinate(yMin, world.chunkSize)
@@ -321,7 +323,14 @@ function getChunksInAabb(world: WorldCollisionWorld, xMin: number, xMax: number,
   const chunks: CollisionChunk[] = []
   for (let chunkY = chunkYMin; chunkY <= chunkYMax; chunkY += 1) {
     for (let chunkX = chunkXMin; chunkX <= chunkXMax; chunkX += 1) {
-      const chunk = world.chunkLookup.get(toChunkKey(chunkX, chunkY))
+      if (chunkX < 0 || chunkY < 0 || chunkX * world.chunkSize >= MAP_WIDTH || chunkY * world.chunkSize >= MAP_HEIGHT) continue
+      const key = toChunkKey(chunkX, chunkY)
+      const chunk = world.chunkLookup.get(key)
+      if (world.terrain && !world.activeChunkKeySet.has(key)) {
+        const min = new THREE.Vector3(chunkX * world.chunkSize - 0.65, 0, chunkY * world.chunkSize - 0.65)
+        const max = new THREE.Vector3((chunkX + 1) * world.chunkSize + 0.65, world.maxObstacleHeight, (chunkY + 1) * world.chunkSize + 0.65)
+        if (world.raycaster.ray.intersectsBox(new THREE.Box3(min, max))) cold.push(world.terrain(key))
+      } // end cold ray
       if (chunk && world.activeChunkKeySet.has(chunk.key)) {
         chunks.push(chunk)
       }
@@ -337,7 +346,7 @@ function forEachNearbyRoundObstacle(
   radius: number,
   callback: (obstacle: RoundCollider) => boolean
 ): boolean {
-  const searchRadius = Math.max(0.5, radius + 0.5)
+  const searchRadius = radius + 0.65
   const chunkXMin = toChunkCoordinate(x - searchRadius, world.chunkSize)
   const chunkXMax = toChunkCoordinate(x + searchRadius, world.chunkSize)
   const chunkYMin = toChunkCoordinate(y - searchRadius, world.chunkSize)
@@ -345,7 +354,9 @@ function forEachNearbyRoundObstacle(
 
   for (let chunkY = chunkYMin; chunkY <= chunkYMax; chunkY += 1) {
     for (let chunkX = chunkXMin; chunkX <= chunkXMax; chunkX += 1) {
-      const obstacles = world.roundObstacleChunkLookup.get(toChunkKey(chunkX, chunkY))
+      if (chunkX < 0 || chunkY < 0 || chunkX * world.chunkSize >= MAP_WIDTH || chunkY * world.chunkSize >= MAP_HEIGHT) continue
+      const key = toChunkKey(chunkX, chunkY)
+      const obstacles = world.roundObstacleChunkLookup.get(key) ?? world.terrain?.(key).sprites.map(toRoundObstacle)
       if (!obstacles) {
         continue
       }
@@ -436,7 +447,7 @@ function resolveObstacleTypeFromFaceIndex(chunk: CollisionChunk, faceIndex: numb
   return 'wall'
 }
 
-function updateRayMetrics(world: WorldCollisionWorld, elapsedMs: number, activeChunkKeys: string[]): void {
+function updateRayMetrics(world: WorldCollisionWorld, elapsedMs: number, chunks: CollisionChunk[]): void {
   world.rayMetricFrame.count += 1
   world.rayMetricFrame.totalMs += elapsedMs
   world.rayMetricFrame.maxMs = Math.max(world.rayMetricFrame.maxMs, elapsedMs)
@@ -450,8 +461,10 @@ function updateRayMetrics(world: WorldCollisionWorld, elapsedMs: number, activeC
   world.frameMetric.raycastCount = world.rayMetricFrame.count
   world.frameMetric.raycastTotalMs = world.rayMetricFrame.totalMs
   world.frameMetric.raycastMaxMs = world.rayMetricFrame.maxMs
-  world.frameMetric.activeChunkCount = activeChunkKeys.length
-  world.frameMetric.activeChunkKeys = activeChunkKeys.slice(0, 10)
+  world.frameMetric.activeChunkCount = chunks.length
+  const keys = world.frameMetric.activeChunkKeys
+  keys.length = 0
+  for (let i = 0; i < Math.min(10, chunks.length); i++) keys.push(chunks[i]!.key)
 
   world.lifetimeMetric.raycastCount = world.rayMetricLifetime.count
   world.lifetimeMetric.raycastTotalMs = world.rayMetricLifetime.totalMs
@@ -475,15 +488,16 @@ function traceWorldHitRaycast(world: WorldCollisionWorld, from: Point3D, to: Poi
   ray.far = distance
   ;(ray as unknown as { firstHitOnly?: boolean }).firstHitOnly = true
 
-  const margin = 0.2
+  const margin = 0.65
   const xMin = Math.min(from.x, to.x) - margin
   const xMax = Math.max(from.x, to.x) + margin
   const yMin = Math.min(from.y, to.y) - margin
   const yMax = Math.max(from.y, to.y) + margin
-  const chunks = getChunksInAabb(world, xMin, xMax, yMin, yMax)
-
-  let nearestHit: WorldTraceHit | null = null
   const startMs = performance.now()
+  const cold: TerrainChunk[] = []
+  const chunks = getChunksInAabb(world, cold, xMin, xMax, yMin, yMax)
+  let nearestHit: WorldTraceHit | null = null
+  for (const data of cold) nearestHit = traceUnprepared(ray, data, nearestHit)
 
   for (const chunk of chunks) {
     const intersections = ray.intersectObject(chunk.collisionMesh, false)
@@ -512,7 +526,7 @@ function traceWorldHitRaycast(world: WorldCollisionWorld, from: Point3D, to: Poi
   }
 
   const elapsedMs = performance.now() - startMs
-  updateRayMetrics(world, elapsedMs, chunks.map((chunk) => chunk.key))
+  updateRayMetrics(world, elapsedMs, chunks)
   return nearestHit
 }
 
@@ -556,7 +570,7 @@ function buildCollisionChunks(
   }
 
   const allKeys = new Set<string>([...chunkWallLookup.keys(), ...roundObstacleChunkLookup.keys()])
-  const chunkMaterial = new THREE.MeshBasicMaterial({ visible: false })
+  const chunkMaterial = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
 
   let totalTriangles = 0
   let bvhBuildMs = 0
@@ -601,10 +615,9 @@ function buildCollisionChunks(
 
     const geometry = new THREE.BufferGeometry() as BufferGeometryWithBvh
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-    geometry.computeVertexNormals()
 
     const buildStartMs = performance.now()
-    geometry.computeBoundsTree?.({ maxLeafTris: 12 })
+    geometry.computeBoundsTree?.({ maxLeafSize: 12, indirect: true })
     bvhBuildMs += performance.now() - buildStartMs
 
     const collisionMesh = new THREE.Mesh(geometry, chunkMaterial)
@@ -638,12 +651,12 @@ function buildCollisionChunks(
   }
 }
 
-export function createWorldCollisionWorld(mapData: Uint8Array, sprites: SpriteObject[]): WorldCollisionWorld {
+export function createWorldCollisionWorld(mapData: Uint8Array | undefined, sprites: SpriteObject[]): WorldCollisionWorld {
   patchThreeRaycastingWithBvh()
 
   const walls: WallCollider[] = []
   const wallSet = new Set<number>()
-  for (let row = 0; row < MAP_HEIGHT; row += 1) {
+  for (let row = 0; mapData && row < MAP_HEIGHT; row += 1) {
     for (let col = 0; col < MAP_WIDTH; col += 1) {
       if (getCell(mapData, col, row) === 0) {
         continue
@@ -721,6 +734,102 @@ export function createWorldCollisionWorld(mapData: Uint8Array, sprites: SpriteOb
   return world
 }
 
+// Resolve a ray before the background job has finished, including shots into cold
+// terrain. Clip against the same boxes and ten-sided vertical prisms as the BVH.
+function traceUnprepared(ray: THREE.Raycaster, data: TerrainChunk, previous: WorldTraceHit | null): WorldTraceHit | null {
+  const { origin, direction } = ray.ray
+  let best = previous
+  let entry = 0
+  let exit = 0
+  const plane = (offset: number, speed: number): boolean => {
+    if (Math.abs(speed) < 1e-12) return offset >= -1e-8
+    if (speed < 0) entry = Math.max(entry, offset / speed)
+    else exit = Math.min(exit, offset / speed)
+    return entry <= exit
+  } // end half-space
+  const start = (height: number): boolean => {
+    entry = 0
+    exit = best?.distance ?? ray.far
+    return plane(height - origin.y, direction.y) && plane(origin.y, -direction.y)
+  } // end vertical limits
+  const hit = (obstacleType: ObstacleType): void => {
+    if (best && entry >= best.distance) return
+    best = {
+      distance: entry, obstacleType,
+      x: origin.x + direction.x * entry, y: origin.z + direction.z * entry, z: origin.y + direction.y * entry
+    } // end contact
+  } // end hit
+  for (const block of data.blocks) {
+    if (start(WORLD_WALL_HEIGHT) &&
+        plane(origin.x - block.x, -direction.x) && plane(block.x + block.width - origin.x, direction.x) &&
+        plane(origin.z - block.y, -direction.z) && plane(block.y + block.depth - origin.z, direction.z)) hit('wall')
+  } // end boxes
+  for (const sprite of data.sprites) {
+    const collider = toRoundObstacle(sprite)
+    if (!start(collider.zMax)) continue
+    const apothem = collider.radius * Math.cos(Math.PI / 10)
+    const inside = sideNormals.every(([nx, ny]) => plane(
+      apothem - nx * (origin.x - collider.x) - ny * (origin.z - collider.y),
+      nx * direction.x + ny * direction.z))
+    if (inside) hit(collider.type)
+  } // end prisms
+  return best
+} // end traceUnprepared
+
+const sideNormals = Array.from({ length: 10 }, (_, index) => {
+  const angle = (index + 0.5) * Math.PI / 5
+  return [Math.cos(angle), Math.sin(angle)] as const
+}) // end side normals
+
+export function createStreamedCollision(read: (key: string) => TerrainChunk): WorldCollisionWorld {
+  const world = createWorldCollisionWorld(undefined, [])
+  world.terrain = read
+  world.wallSet = {
+    has(index: number) {
+      const x = index % MAP_WIDTH
+      const y = Math.floor(index / MAP_WIDTH)
+      const key = toChunkKey(toChunkCoordinate(x, world.chunkSize), toChunkCoordinate(y, world.chunkSize))
+      return read(key).blocks.some(b => x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.depth)
+    } // end wall lookup
+  } // end sparse wall index
+  return world
+} // end createStreamedCollision
+
+export function installCollisionChunk(world: WorldCollisionWorld, chunk: TerrainChunk): void {
+  if (world.activeChunkKeySet.has(chunk.key)) return
+  const walls = chunk.blocks.map(b => ({
+    xMin: b.x, xMax: b.x + b.width, yMin: b.y, yMax: b.y + b.depth,
+    zMin: 0, zMax: WORLD_WALL_HEIGHT
+  })) // end local colliders
+  const obstacles = chunk.sprites.map(toRoundObstacle)
+  if (walls.length || obstacles.length) {
+    const result = buildCollisionChunks(walls, obstacles, world.chunkSize)
+    const entry = result.chunkLookup.get(chunk.key)
+    if (!entry || result.chunks.length !== 1) throw new Error('Collision geometry escaped chunk ' + chunk.key)
+    world.chunkLookup.set(chunk.key, entry)
+    world.bvhTriangleCount += entry.triangleCount
+    world.bvhBuildMs += entry.bvhBuildMs
+  } // end nonempty chunk
+  world.roundObstacleChunkLookup.set(chunk.key, obstacles)
+  world.activeChunkKeySet.add(chunk.key)
+} // end installCollisionChunk
+
+export function removeCollisionChunk(world: WorldCollisionWorld, key: string): void {
+  const entry = world.chunkLookup.get(key)
+  if (entry) {
+    const geometry = entry.collisionMesh.geometry as BufferGeometryWithBvh
+    geometry.disposeBoundsTree?.()
+    geometry.dispose()
+    entry.collisionMesh.material.dispose()
+    world.bvhTriangleCount -= entry.triangleCount
+    world.bvhBuildMs = Math.max(0, world.bvhBuildMs - entry.bvhBuildMs)
+    world.chunkLookup.delete(key)
+  } // end release acceleration data
+  world.roundObstacleChunkLookup.delete(key)
+  world.activeChunkKeySet.delete(key)
+} // end removeCollisionChunk
+
+
 export function setWorldCollisionObserverPosition(world: WorldCollisionWorld, x: number, y: number): void {
   world.observerChunkX = toChunkCoordinate(x, world.chunkSize)
   world.observerChunkY = toChunkCoordinate(y, world.chunkSize)
@@ -743,7 +852,7 @@ export function resetWorldCollisionFrameMetrics(world: WorldCollisionWorld): voi
   world.frameMetric.raycastTotalMs = 0
   world.frameMetric.raycastMaxMs = 0
   world.frameMetric.activeChunkCount = 0
-  world.frameMetric.activeChunkKeys = []
+  world.frameMetric.activeChunkKeys.length = 0
 }
 
 export function getWorldCollisionDiagnostics(world: WorldCollisionWorld): WorldCollisionDiagnostics {
@@ -757,7 +866,7 @@ export function getWorldCollisionDiagnostics(world: WorldCollisionWorld): WorldC
   return {
     bvhEnabled: true,
     chunkSize: world.chunkSize,
-    totalChunks: world.chunks.length,
+    totalChunks: world.chunkLookup.size,
     totalTriangles: world.bvhTriangleCount,
     bvhBuildMs: world.bvhBuildMs,
     frame: {

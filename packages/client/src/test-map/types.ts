@@ -432,7 +432,9 @@ export interface AudioController {
   startMinigunFiringLoop: () => void
   stopMinigunFiringLoop: () => void
   isMinigunLoopActive: () => boolean
-  playWeaponReloadSequence: (definition: WeaponReloadDefinition) => Promise<void>
+  prepareReload: (definition: WeaponReloadDefinition) => void
+  updateReload: (definition: WeaponReloadDefinition, elapsed: number, scale: number) => void
+  cancelReload: () => void
   startFlightLoop: (params?: FlightLoopStartParams) => void
   stopFlightLoop: (params?: FlightLoopStopParams) => void
   updateFlightLoopAudio: (params: FlightLoopUpdateParams) => void
@@ -444,7 +446,7 @@ export interface AudioController {
   playCardinalOrientationCue: (newFacing: number) => void
   setAimAssistEnabled: (enabled: boolean) => void
   isAimAssistEnabled: () => boolean
-  updateFrameAudio: (dt: number, player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[]) => void
+  updateFrameAudio: (dt: number, player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[], residentEnemies?: readonly EnemyAudioState[]) => void
   updateNavigationDestinationCue: (player: PlayerAudioState, destination: WorldPosition | null) => void
   triggerActiveSonar: (player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[]) => void
   playEnemyThreatCue: (enemyId: string, enemyType?: string) => void

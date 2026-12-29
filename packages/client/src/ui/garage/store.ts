@@ -46,6 +46,7 @@ export type ChipActivationResult = {
 
 export type GarageStore = {
   subscribe: (listener: () => void) => () => void
+  restoreLoadout: (saved: MechLoadout) => void
   getSnapshot: () => GarageSnapshot
   getDefinitionsByCategory: (category: PartCategory) => PartDefinition[]
   getGarageInstancesByCategory: (category: PartCategory) => PartInstance[]
@@ -933,6 +934,28 @@ export const createGarageStore = (): GarageStore => {
       }
     },
     getSnapshot,
+    restoreLoadout(saved) {
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return
+      const restored: MechLoadout = {}
+      const used = new Set<string>()
+      const slots = ['Head', 'Computer', 'Core', 'Generator', 'ThermalRegulator', 'LeftArm', 'RightArm',
+        'Utility1', 'Utility2', 'GroundMobility', 'RightHand', 'LeftHand', 'ShoulderLeft', 'ShoulderRight'] as const
+      for (const slot of slots) {
+        const id = saved[slot]
+        if (!id || used.has(id)) continue
+        const instance = getInstance(id)
+        const part = instance && getDefinition(instance.definitionId)
+        const category = slot === 'RightHand' || slot === 'LeftHand' ? 'HandWeapon'
+          : slot === 'ShoulderLeft' || slot === 'ShoulderRight' ? 'ShoulderWeapon' : slot
+        if (!part || part.category !== category) continue
+        const primary = slot === 'LeftHand' ? restored.RightHand : slot === 'ShoulderRight' ? restored.ShoulderLeft : undefined
+        if (primary && (part.twoHanded || getDefinition(getInstance(primary)!.definitionId)?.twoHanded)) continue
+        restored[slot] = id
+        used.add(id)
+      } // end saved mounts
+      loadout = restored
+      emitChange()
+    }, // end restoreLoadout
     getDefinitionsByCategory,
     getGarageInstancesByCategory,
     getEquippedInstance,

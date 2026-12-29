@@ -174,11 +174,9 @@ export class AudioOcclusionSystem {
     this.frameCounter += 1
     this.nowSeconds += Math.max(0, frame.dtSeconds)
 
-    const activeKeys = new Set<string>()
 
     for (const emitter of frame.emitters) {
       const key = toKey(emitter.entityId)
-      activeKeys.add(key)
 
       const existing = this.runtimeStates.get(key)
       const distanceToListener = computeDistance(frame.listener, emitter.position)
@@ -207,8 +205,8 @@ export class AudioOcclusionSystem {
       existing.lastTouchedFrame = this.frameCounter
     }
 
-    for (const [key] of this.runtimeStates) {
-      if (!activeKeys.has(key)) {
+    for (const [key, state] of this.runtimeStates) {
+      if (state.lastTouchedFrame !== this.frameCounter) {
         this.runtimeStates.delete(key)
       }
     }
@@ -249,6 +247,10 @@ export class AudioOcclusionSystem {
       rays: state.diagnostics.rays.map((ray) => ({ ...ray }))
     }
   }
+
+  get emitterCount(): number {
+    return this.runtimeStates.size
+  } // end emitterCount
 
   getAllDiagnostics(): AudioOcclusionDiagnostics[] {
     return [...this.runtimeStates.values()].map((state) => ({

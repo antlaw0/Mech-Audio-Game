@@ -1,3 +1,4 @@
+import { reloadPlan } from './timing.js'
 import * as Tone from 'tone'
 import { AUDIO_CONFIG, AUDIO_NAVIGATION_CONFIG } from './audio-config.js'
 import {
@@ -297,6 +298,9 @@ class EnemyAudioRuntime {
   private readonly radarEchoSynth: Tone.FMSynth
   private passivePingTimerSeconds = 0
   private attackDuckingTimerSeconds = 0
+  private lastVolume = Number.NaN
+  private lastCutoff = Number.NaN
+  private lastUpdateSeconds: number | undefined
   private activeSonarStamp = -1
   private alive = true
   private lastTurnCueTime = -1
@@ -359,7 +363,9 @@ class EnemyAudioRuntime {
     this.movementGain.gain.rampTo(1, AUDIO_CONFIG.enemy.movementFadeSeconds)
   } // end method initializeLoops
 
-  updateAudio(dt: number, enemy: EnemyAudioState, player: PlayerAudioState, occlusionAmount: number, volumeScale: number): void {
+  updateAudio(nowSeconds: number, enemy: EnemyAudioState, player: PlayerAudioState, occlusionAmount: number, volumeScale: number): void {
+    const dt = this.lastUpdateSeconds === undefined ? 0 : nowSeconds - this.lastUpdateSeconds
+    this.lastUpdateSeconds = nowSeconds
     // Handle movement-gated and pause-interval loop logic.
     this.updateMovementLoop(dt, enemy)
 
@@ -377,12 +383,18 @@ class EnemyAudioRuntime {
     const targetVolume = distance <= enemyMaxDistance
       ? this.profile.params.baseVolume * Math.pow(distanceVolume, AUDIO_NAVIGATION_CONFIG.enemyAudioDistanceExponent) * volumeScale * occlusionVolumeScale
       : 0
-    this.profile.effects.gain.gain.rampTo(targetVolume, 0.08)
+    if (targetVolume !== this.lastVolume) {
+      this.profile.effects.gain.gain.rampTo(targetVolume, 0.08)
+      this.lastVolume = targetVolume
+    } // end gain change
 
     const clearFilterTarget = distanceToFilter(distance) + enemy.height * AUDIO_CONFIG.enemy.altitudeFilterScale
     const occludedFilterTarget = Math.min(clearFilterTarget, AUDIO_CONFIG.enemy.occlusionLowpassHz)
     const filterTarget = clearFilterTarget + ((occludedFilterTarget - clearFilterTarget) * clampedOcclusion)
-    this.profile.effects.filter.frequency.rampTo(filterTarget, AUDIO_CONFIG.enemy.occlusionTransitionSeconds)
+    if (filterTarget !== this.lastCutoff) {
+      this.profile.effects.filter.frequency.rampTo(filterTarget, AUDIO_CONFIG.enemy.occlusionTransitionSeconds)
+      this.lastCutoff = filterTarget
+    } // end filter change
 
     const isHelicopter = this.profile.type === AUDIO_CONFIG.helicopter.type
     if (!isHelicopter) {
@@ -392,8 +404,9 @@ class EnemyAudioRuntime {
       )
     } // end if non-helicopter movement rate
 
-    this.idleGain.gain.rampTo(0, AUDIO_CONFIG.enemy.idleFadeSeconds)
-    this.movementGain.gain.rampTo(enemy.isAlive ? 1 : 0, AUDIO_CONFIG.enemy.movementFadeSeconds)
+    if (this.alive !== enemy.isAlive) {
+      this.movementGain.gain.rampTo(enemy.isAlive ? 1 : 0, AUDIO_CONFIG.enemy.movementFadeSeconds)
+    } // end life-state change
     this.attackDuckingTimerSeconds = Math.max(0, this.attackDuckingTimerSeconds - dt)
 
     this.alive = enemy.isAlive
@@ -557,7 +570,7 @@ class EnemyAudioRuntime {
 
   private setPlaybackRateSafely(player: Tone.Player, playbackRate: number): void {
     try {
-      player.playbackRate = playbackRate
+      if (player.playbackRate !== playbackRate) player.playbackRate = playbackRate
     } catch {
       // Ignore timeline ordering errors from rapid rescheduling.
     } // end try/catch playbackRate set
@@ -613,6 +626,31 @@ function isEnemyId(enemyType: string): enemyType is EnemyId {
   return enemyType === 'tank' || enemyType === 'striker' || enemyType === 'brute' || enemyType === 'helicopter' || enemyType === 'bruiser' || enemyType === 'test-dummy'
 } // end function isEnemyId
 
+// Cache decoded samples, never the individual spatial voices. Keep a bounded
+// working set even when the enemy editor supplies many different sound paths.
+const enemySamples = new Map<string, Promise<Tone.ToneAudioBuffer>>()
+function createEnemyVoice(path: string): Tone.Player {
+  const voice = new Tone.Player()
+  if (!path) return voice
+  let sample = enemySamples.get(path)
+  if (!sample) {
+    sample = Tone.ToneAudioBuffer.fromUrl(path)
+    if (enemySamples.size >= 48) {
+      const oldest = enemySamples.keys().next().value
+      if (oldest !== undefined) enemySamples.delete(oldest)
+    } // end eviction
+    enemySamples.set(path, sample)
+    void sample.catch(error => {
+      if (enemySamples.get(path) === sample) enemySamples.delete(path)
+      audioDebugWarn('Enemy sample unavailable', { path, error })
+    }) // end retry on next request
+  } // end first load
+  void sample.then(buffer => {
+    if (!voice.disposed) voice.buffer = buffer
+  }, () => undefined) // end voice attachment
+  return voice
+} // end createEnemyVoice
+
 function createAttackVariantPlayers(automaticFire?: EnemyAutomaticFireDefinition): Map<number, Tone.Player> {
   const variants = new Map<number, Tone.Player>()
   if (!automaticFire?.enabled) {
@@ -626,11 +664,7 @@ function createAttackVariantPlayers(automaticFire?: EnemyAutomaticFireDefinition
     } // end if this burst-count variant already exists
 
     const variantPath = `${automaticFire.burstAudioPrefix}${roundedRoundCount}.ogg`
-    const variantPlayer = new Tone.Player(variantPath)
-    // Kick off variant loading immediately so the first burst can use the intended SFX.
-    void variantPlayer.load(variantPath).catch((error) => {
-      audioDebugWarn('Failed to load burst attack variant.', { variantPath, error })
-    })
+    const variantPlayer = createEnemyVoice(variantPath)
     variants.set(roundedRoundCount, variantPlayer)
   } // end for each configured burst round count
 
@@ -666,14 +700,14 @@ function createTankProfile(
     category: AUDIO_CONFIG.tank.category,
     loopSoundPath,
     sounds: {
-      idleLoop: new Tone.Player(loopSoundPath),
-      movementLoop: new Tone.Player(loopSoundPath),
-      passivePing: new Tone.Player('assets/sounds/servomotor.ogg'),
-      threatCue: new Tone.Player(definition?.sounds.startupSound ?? 'assets/sounds/weapons/reload/reloadCannon.ogg'),
-      attackSound: new Tone.Player(definition?.sounds.attackSound ?? 'assets/sounds/explosions/explosion_1A.ogg'),
+      idleLoop: createEnemyVoice(loopSoundPath),
+      movementLoop: createEnemyVoice(loopSoundPath),
+      passivePing: createEnemyVoice('assets/sounds/servomotor.ogg'),
+      threatCue: createEnemyVoice(definition?.sounds.startupSound ?? 'assets/sounds/weapons/reload/reloadCannon.ogg'),
+      attackSound: createEnemyVoice(definition?.sounds.attackSound ?? 'assets/sounds/explosions/explosion_1A.ogg'),
       attackVariants: createAttackVariantPlayers(getEnemyAutomaticFireDefinition(definition)),
-      hurtSound: new Tone.Player(definition?.sounds.hurtSound ?? 'assets/sounds/explosions/explosion_1B.ogg'),
-      deathSound: new Tone.Player(definition?.sounds.deathSound ?? 'assets/sounds/explosions/explosion_2a.ogg')
+      hurtSound: createEnemyVoice(definition?.sounds.hurtSound ?? 'assets/sounds/explosions/explosion_1B.ogg'),
+      deathSound: createEnemyVoice(definition?.sounds.deathSound ?? 'assets/sounds/explosions/explosion_2a.ogg')
     },
     effects: {
       filter,
@@ -711,14 +745,14 @@ function createHelicopterProfile(
     category: AUDIO_CONFIG.helicopter.category,
     loopSoundPath,
     sounds: {
-      idleLoop: new Tone.Player(loopSoundPath),
-      movementLoop: new Tone.Player(loopSoundPath),
-      passivePing: new Tone.Player('assets/sounds/servomotor.ogg'),
-      threatCue: new Tone.Player(definition?.sounds.startupSound ?? 'assets/sounds/weapons/reload/reload.ogg'),
-      attackSound: new Tone.Player(definition?.sounds.attackSound ?? 'assets/sounds/weapons/missileFire.ogg'),
+      idleLoop: createEnemyVoice(loopSoundPath),
+      movementLoop: createEnemyVoice(loopSoundPath),
+      passivePing: createEnemyVoice('assets/sounds/servomotor.ogg'),
+      threatCue: createEnemyVoice(definition?.sounds.startupSound ?? 'assets/sounds/weapons/reload/reload.ogg'),
+      attackSound: createEnemyVoice(definition?.sounds.attackSound ?? 'assets/sounds/weapons/missileFire.ogg'),
       attackVariants: createAttackVariantPlayers(getEnemyAutomaticFireDefinition(definition)),
-      hurtSound: new Tone.Player(definition?.sounds.hurtSound ?? 'assets/sounds/tankHit.ogg'),
-      deathSound: new Tone.Player(definition?.sounds.deathSound ?? 'assets/sounds/explosions/explosion_2a.ogg')
+      hurtSound: createEnemyVoice(definition?.sounds.hurtSound ?? 'assets/sounds/tankHit.ogg'),
+      deathSound: createEnemyVoice(definition?.sounds.deathSound ?? 'assets/sounds/explosions/explosion_2a.ogg')
     },
     effects: {
       filter,
@@ -961,10 +995,14 @@ export function createAudioController(): AudioController {
     flightLoopGain.gain.value = 0.78 * flightLoopVolume
   } // end function applyFlightLoopVolume
 
-  const applyHtmlAudioVolumes = (): void => {
+  const applyAmbienceVolumes = (): void => {
     const ambienceBaseVolume = AUDIO_CONFIG.player.ambienceVolume * masterVolume * ambienceVolume
     ambienceAudio.volume = ambienceBaseVolume * (1 - cityAmbienceMix)
     cityAmbienceAudio.volume = ambienceBaseVolume * cityAmbienceMix
+  } // end applyAmbienceVolumes
+
+  const applyHtmlAudioVolumes = (): void => {
+    applyAmbienceVolumes()
     musicAudio.volume = AUDIO_CONFIG.player.musicVolume * masterVolume * musicVolume
     servoGain.gain.value = AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume
     footstepAudio.volume = 0.25 * masterVolume * footstepsVolume
@@ -1553,12 +1591,6 @@ export function createAudioController(): AudioController {
       emitter
     }
   })
-
-  const waitForMs = (durationMs: number): Promise<void> => {
-    return new Promise((resolve) => {
-      window.setTimeout(resolve, Math.max(0, durationMs))
-    })
-  } // end function waitForMs
 
   const resetReloadServoEffectNodes = (): void => {
     reloadServoPitch.pitch = 0
@@ -3164,15 +3196,36 @@ export function createAudioController(): AudioController {
     }
   }
 
+  const hasSonarContact = (
+    player: PlayerAudioState, enemies: readonly EnemyAudioState[], world: WorldCollisionWorld,
+    sprites: SpriteObject[], height: number | null
+  ): boolean => {
+    const range = AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance
+    const origin = player.position
+    for (const enemy of enemies) {
+      if (!enemy.isAlive) continue
+      const p = enemy.position
+      if (Math.hypot(p.x - origin.x, p.y - origin.y, p.z - origin.z) <= range) return true
+    } // end nearby enemies
+    const contact = height === null
+      ? findNearestObstacleContact(world, origin, player.angle, sprites, range, 32)
+      : findNearestDropEdgeContact(world, origin.x, origin.y, height, range, 24, 0.25)
+    return contact !== null && contact.distance <= range
+  } // end hasSonarContact
+
+  let emitterTimeSeconds = 0
+  const liveEnemyIds = new Set<string>()
   const updateFrameAudio = (
     dt: number,
     player: PlayerAudioState,
     enemies: EnemyAudioState[],
     collisionWorld: WorldCollisionWorld,
-    sprites: SpriteObject[]
+    sprites: SpriteObject[],
+    residentEnemies: readonly EnemyAudioState[] = enemies
   ): void => {
+    const previousMix = cityAmbienceMix
     updateZoneAmbienceMix(player, dt)
-    applyHtmlAudioVolumes()
+    if (previousMix !== cityAmbienceMix) applyAmbienceVolumes()
 
     if (!audioStarted || audioPaused || !isAudioContextRunning()) {
       return
@@ -3198,40 +3251,8 @@ export function createAudioController(): AudioController {
     const isOnElevatedSurface = elevatedSurfaceHeight !== null
     suppressObjectNavigationIndicators = isOnElevatedSurface
 
-    const nearestEnemyDistance = enemies
-      .filter((enemy) => enemy.isAlive)
-      .map((enemy) => Math.hypot(
-        enemy.position.x - player.position.x,
-        enemy.position.y - player.position.y,
-        enemy.position.z - player.position.z
-      ))
-      .sort((a, b) => a - b)[0] ?? Number.POSITIVE_INFINITY
-    const nearestObstacleContact = isOnElevatedSurface
-      ? null
-      : findNearestObstacleContact(
-          collisionWorld,
-          { x: player.position.x, y: player.position.y },
-          player.angle,
-          sprites,
-          AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance,
-          32
-        )
-    const nearestDropEdgeContact = isOnElevatedSurface
-      ? findNearestDropEdgeContact(
-          collisionWorld,
-          player.position.x,
-          player.position.y,
-          elevatedSurfaceHeight,
-          AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance,
-          24,
-          0.25
-        )
-      : null
-    const hasNearbySonarContact = (
-      nearestEnemyDistance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance ||
-      (nearestObstacleContact !== null && nearestObstacleContact.distance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance) ||
-      (nearestDropEdgeContact !== null && nearestDropEdgeContact.distance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance)
-    )
+    const hasNearbySonarContact = !player.isFlying &&
+      hasSonarContact(player, enemies, collisionWorld, sprites, elevatedSurfaceHeight)
 
     const suppressionOcclusionInputs = updateSuppressionRegions(dt, player)
 
@@ -3244,7 +3265,7 @@ export function createAudioController(): AudioController {
         z: player.position.z
       },
       emitters: [
-        ...enemies
+        ...residentEnemies
           .filter((enemy) => enemy.isAlive)
           .map((enemy) => {
             const distance = Math.hypot(
@@ -3265,9 +3286,11 @@ export function createAudioController(): AudioController {
 
     applySuppressionOcclusion()
 
-    const liveEnemyIds = new Set<string>()
+    // A time slice omits valid emitters. Dispose only when they leave the full set.
+    emitterTimeSeconds += dt
+    liveEnemyIds.clear()
+    for (const enemy of residentEnemies) liveEnemyIds.add(enemy.id)
     for (const enemy of enemies) {
-      liveEnemyIds.add(enemy.id)
       const runtime = getOrCreateEnemyRuntime(enemy.id, enemy.type, {
         positionalLoopSound: enemy.positionalLoopSound,
         loopSoundMaxDistance: enemy.loopSoundMaxDistance,
@@ -3279,7 +3302,7 @@ export function createAudioController(): AudioController {
       // Only LOS ticks, threat cues, and pings are gated by the toggle.
       // Movement/firing/reloading always use full volume.
       runtime.updateAudio(
-        dt,
+        emitterTimeSeconds,
         enemy,
         player,
         /*occlusionAmount*/ occlusionAmount,
@@ -3336,40 +3359,7 @@ export function createAudioController(): AudioController {
 
     playCardinalHeadingCue(player.angle)
 
-    const nearestEnemyDistance = enemies
-      .filter((enemy) => enemy.isAlive)
-      .map((enemy) => Math.hypot(
-        enemy.position.x - player.position.x,
-        enemy.position.y - player.position.y,
-        enemy.position.z - player.position.z
-      ))
-      .sort((a, b) => a - b)[0] ?? Number.POSITIVE_INFINITY
-    const nearestObstacleContact = isOnElevatedSurface
-      ? null
-      : findNearestObstacleContact(
-          collisionWorld,
-          { x: player.position.x, y: player.position.y },
-          player.angle,
-          sprites,
-          AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance,
-          32
-        )
-    const nearestDropEdgeContact = isOnElevatedSurface
-      ? findNearestDropEdgeContact(
-          collisionWorld,
-          player.position.x,
-          player.position.y,
-          elevatedSurfaceHeight,
-          AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance,
-          24,
-          0.25
-        )
-      : null
-    const hasNearbySonarContact = (
-      nearestEnemyDistance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance ||
-      (nearestObstacleContact !== null && nearestObstacleContact.distance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance) ||
-      (nearestDropEdgeContact !== null && nearestDropEdgeContact.distance <= AUDIO_NAVIGATION_CONFIG.sonarSilenceDistance)
-    )
+    const hasNearbySonarContact = hasSonarContact(player, enemies, collisionWorld, sprites, elevatedSurfaceHeight)
     if (!hasNearbySonarContact) {
       return
     } // end if no nearby sonar-worthy contact
@@ -3528,101 +3518,67 @@ export function createAudioController(): AudioController {
     } // end if lowpass effect
   } // end function applyReloadServoEffect
 
-  const playWeaponReloadSequence = async (definition: WeaponReloadDefinition): Promise<void> => {
-    if (definition.timeline.length <= 0) {
-      return
-    } // end if reload timeline is empty
+  const reloadClips = new Map<string, Tone.Player>()
+  const prepareReload = (definition: WeaponReloadDefinition): void => {
+    for (const clip of reloadPlan(definition).clips) {
+      if (reloadClips.has(clip.path)) continue
+      const voice = new Tone.Player().toDestination()
+      reloadClips.set(clip.path, voice)
+      void voice.load(clip.path).catch(() => {
+        reloadClips.delete(clip.path)
+        voice.dispose()
+      }) // end unavailable clip
+    } // end preload
+    if (!reloadServoPlayerCache.has(definition.servoLoopSoundPath)) {
+      void getOrCreateReloadServoPlayer(definition.servoLoopSoundPath)
+        .then(player => player ?? getOrCreateReloadServoPlayer(reloadServoLoopFallbackPath))
+    } // end servo preload
+  } // end prepareReload
 
-    const clipEvents: Array<{ player: Tone.Player; startMs: number }> = []
-    let cursorMs = 0
-    for (const segment of definition.timeline) {
-      if (segment.type === 'pause') {
-        cursorMs += Math.max(0, segment.durationMs)
+  const scheduled = new Set<Tone.Player>()
+  let lastScale = 0
+  let lastEffect: ReloadServoEffect | undefined
+  const cancelReload = (): void => {
+    for (const voice of scheduled) {
+      try {
+        voice.stop(rawContext.currentTime)
+      } catch { // voice already ended
         continue
-      } // end if segment is pause
-
-      // Use the exact decoded clip whose duration controls this reload.
-      // Sending it through fireGunshot would lazy-load another voice pool,
-      // potentially playing the clip after its scheduled timeline position.
-      const clipPlayer = await getOrCreateWeaponSoundPlayer(segment.soundPath)
-      const durationMs = clipPlayer?.buffer.loaded
-        ? Math.max(0, clipPlayer.buffer.duration * 1000)
-        : 0
-      if (clipPlayer?.loaded) {
-        clipEvents.push({ player: clipPlayer, startMs: cursorMs })
-      } // end if the reload clip is ready
-      cursorMs += durationMs
-    } // end for each timeline segment
-
-    const totalDurationMs = Math.max(0, cursorMs)
-    if (totalDurationMs <= 0) {
-      return
-    } // end if timeline has no audible duration
-
-    let servoPlayer = await getOrCreateReloadServoPlayer(definition.servoLoopSoundPath)
-    if (!servoPlayer) {
-      servoPlayer = await getOrCreateReloadServoPlayer(reloadServoLoopFallbackPath)
-    } // end if requested servo bed could not be loaded
-
+      } // end stop
+    } // end voices
+    scheduled.clear()
+    lastEffect = undefined
+    lastScale = 0
     resetReloadServoEffectNodes()
-    const servoBaseGain = Math.max(0.001, AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume)
-    reloadServoGain.gain.value = servoBaseGain
+  } // end cancelReload
 
-    if (servoPlayer) {
-      try {
-        if (servoPlayer.state === 'started') {
-          servoPlayer.stop()
-        } // end if servo player is already running
-      } catch {
-        // Ignore player stop races caused by overlapping user actions.
-      }
-      servoPlayer.loop = true
-      servoPlayer.start()
-    } // end if reload servo player exists
-
-    const scheduledTimers: number[] = []
-    for (const clipEvent of clipEvents) {
-      const timerId = window.setTimeout(() => {
-        if (audioStarted && !audioPaused && isAudioContextRunning()) {
-          retriggerLoadedPlayer(clipEvent.player)
-        } // end if reload audio can be played
-      }, Math.max(0, clipEvent.startMs))
-      scheduledTimers.push(timerId)
-    } // end for each reload clip event
-
-    for (const effect of definition.servoEffects) {
-      const effectStartMs = Math.max(0, effect.startMs)
-      const effectEndMs = Math.max(effectStartMs, effect.endMs)
-      const startTimerId = window.setTimeout(() => {
-        applyReloadServoEffect(effect)
-      }, effectStartMs)
-      scheduledTimers.push(startTimerId)
-
-      const endTimerId = window.setTimeout(() => {
-        resetReloadServoEffectNodes()
-        reloadServoGain.gain.value = servoBaseGain
-      }, effectEndMs)
-      scheduledTimers.push(endTimerId)
-    } // end for each servo effect
-
-    await waitForMs(totalDurationMs)
-
-    for (const timerId of scheduledTimers) {
-      window.clearTimeout(timerId)
-    } // end for each scheduled timer
-
-    if (servoPlayer) {
-      try {
-        if (servoPlayer.state === 'started') {
-          servoPlayer.stop()
-        } // end if reload servo is still running
-      } catch {
-        // Ignore stop races when sequence ends during a state transition.
-      }
-    } // end if servo player exists
-
-    resetReloadServoEffectNodes()
-  } // end function playWeaponReloadSequence
+  const updateReload = (definition: WeaponReloadDefinition, elapsed: number, scale: number): void => {
+    const restarting = scale !== lastScale
+    if (restarting) cancelReload()
+    if (!audioStarted || audioPaused || !isAudioContextRunning() || scale <= 0) return
+    lastScale = scale
+    const plan = reloadPlan(definition)
+    const now = rawContext.currentTime
+    const schedule = (voice: Tone.Player | undefined, start: number, end: number): void => {
+      if (!voice?.loaded || scheduled.has(voice) || elapsed >= end) return
+      const when = now + Math.max(0, start - elapsed) / (1000 * scale)
+      voice.playbackRate = scale
+      voice.start(when, Math.max(0, elapsed - start) / 1000)
+      scheduled.add(voice)
+      voice.stop(now + (end - elapsed) / (1000 * scale))
+    } // end schedule
+    for (const clip of plan.clips) {
+      schedule(reloadClips.get(clip.path), clip.start, clip.end)
+    } // end clips
+    const effect = definition.servoEffects.find(item => elapsed >= item.startMs && elapsed < item.endMs)
+    if (lastEffect !== effect || restarting || elapsed === 0) {
+      resetReloadServoEffectNodes()
+      reloadServoGain.gain.value = Math.max(0.001, AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume)
+      if (effect) applyReloadServoEffect(effect)
+      lastEffect = effect
+    } // end automation
+    schedule(reloadServoPlayerCache.get(definition.servoLoopSoundPath) ?? reloadServoPlayerCache.get(reloadServoLoopFallbackPath), 0, plan.duration)
+  } // end updateReload
 
   const fireGunshot = (soundPath: string = defaultPlayerFireSoundPath): void => {
     if (!audioStarted || audioPaused || !isAudioContextRunning()) {
@@ -5140,7 +5096,9 @@ export function createAudioController(): AudioController {
     startMinigunFiringLoop,
     stopMinigunFiringLoop,
     isMinigunLoopActive,
-    playWeaponReloadSequence,
+    prepareReload,
+    updateReload,
+    cancelReload,
     playCardinalOrientationCue,
     setAimAssistEnabled,
     isAimAssistEnabled: () => aimAssistEnabled,
@@ -5193,7 +5151,7 @@ export function createAudioController(): AudioController {
     getAllFrontBackDiagnostics,
     getAudioDiagnostics: () => ({
       activeEnemyRuntimes: enemyRuntimes.size,
-      occlusionEmitters: audioOcclusionSystem.getAllDiagnostics().length,
+      occlusionEmitters: audioOcclusionSystem.emitterCount,
       minigunLoopNodes: (minigunLoopMode === 'sustain' ? 1 : 0)
         + (minigunSpinUpPlayer.state === 'started' ? 1 : 0)
         + (minigunSpinDownPlayer.state === 'started' ? 1 : 0),

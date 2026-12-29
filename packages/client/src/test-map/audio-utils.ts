@@ -193,6 +193,31 @@ function intersectCircleOnRay(
   return distance
 } // end function intersectCircleOnRay
 
+// Static scenery is immutable for the lifetime of this map. Dynamic lists
+// bypass this cache. Register again if a map editor replaces scenery in place.
+const sonarWindows = new WeakMap<SpriteObject[], Map<number, { x: number, y: number, nearby: SpriteObject[] }>>()
+export function registerStaticSonarSprites(sprites: SpriteObject[]): void {
+  sonarWindows.set(sprites, new Map())
+} // end registration
+
+function sonarCandidates(sprites: SpriteObject[], x: number, y: number, range: number): SpriteObject[] {
+  const windows = sonarWindows.get(sprites)
+  if (!windows) return sprites
+  const left = Math.floor(x / 8) * 8
+  const top = Math.floor(y / 8) * 8
+  const cached = windows.get(range)
+  if (cached && cached.x === left && cached.y === top) return cached.nearby
+  // Include the full listener cell and object radii, preserving authored tie order.
+  const nearby = sprites.filter(sprite => {
+    const margin = range + sprite.radius
+    return sprite.x >= left - margin && sprite.x <= left + 8 + margin &&
+      sprite.y >= top - margin && sprite.y <= top + 8 + margin
+  }) // end conservative bounds
+  if (windows.size >= 16) windows.clear()
+  windows.set(range, { x: left, y: top, nearby })
+  return nearby
+} // end sonarCandidates
+
 function getNearestSpriteContact(
   sprites: SpriteObject[],
   startPos: { x: number; y: number },
@@ -202,7 +227,7 @@ function getNearestSpriteContact(
 ): SonarContact | null {
   let nearest: SonarContact | null = null
 
-  for (const sprite of sprites) {
+  for (const sprite of sonarCandidates(sprites, startPos.x, startPos.y, maxDistance)) {
     const distance = intersectCircleOnRay(startPos, angle, sprite.x, sprite.y, sprite.radius, maxDistance)
     if (distance === null) {
       continue
@@ -275,7 +300,7 @@ export function scanSonarContact(
   enemyMaxDistance: number
 ): SonarContact | null {
   const wallHit = getRayHit(world, startPos, angle, obstacleMaxDistance)
-  const wallContact = wallHit.hit
+  const wallContact = wallHit.hit && wallHit.type !== 'none'
     ? {
         kind: wallHit.type,
         distance: wallHit.distance,
@@ -288,10 +313,8 @@ export function scanSonarContact(
       }
     : null
   const spriteContact = getNearestSpriteContact(sprites, startPos, angle, playerFacing, obstacleMaxDistance)
-  const obstacleContact = filterClosest(
-    [wallContact, spriteContact].filter((value): value is SonarContact => value !== null),
-    1
-  )[0] ?? null
+  const obstacleContact = spriteContact && (!wallContact || spriteContact.distance < wallContact.distance)
+    ? spriteContact : wallContact
   const enemyContact = getNearestEnemyContact(enemies, startPos, angle, playerFacing, enemyMaxDistance)
 
   if (enemyContact && (!obstacleContact || enemyContact.distance < obstacleContact.distance + 1)) {
@@ -320,16 +343,17 @@ export function findNearestObstacleContact(
   maxDistance: number = AUDIO_NAVIGATION_CONFIG.nearFieldRadius,
   rayCount: number = 24
 ): SonarContact | null {
-  const contacts: SonarContact[] = []
+  let nearest: SonarContact | null = null
+  const noEnemies: EnemyAudioState[] = []
   for (let index = 0; index < rayCount; index += 1) {
     const angle = (index / rayCount) * Math.PI * 2
-    const contact = scanSonarContact(world, startPos, playerFacing, angle, sprites, [], maxDistance, 0)
-    if (contact && contact.kind !== 'enemy') {
-      contacts.push(contact)
+    const contact = scanSonarContact(world, startPos, playerFacing, angle, sprites, noEnemies, maxDistance, 0)
+    if (contact && contact.kind !== 'enemy' && (!nearest || contact.distance < nearest.distance)) {
+      nearest = contact
     } // end if obstacle contact found
   } // end for each sample ray
 
-  return filterClosest(contacts, 1)[0] ?? null
+  return nearest
 } // end function findNearestObstacleContact
 
 export function worldToListenerSpace(
