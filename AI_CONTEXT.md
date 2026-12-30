@@ -12,17 +12,23 @@ It is not a task tracker, an implementation diary, or a substitute for inspectin
 
 ---
 
+## Accepted targeting design (2026-12-30)
+
+Read [Targeting System](docs/TARGETING_SYSTEM.md) before targeting work. It is the design authority for the future integrated Manual Control / Target Lock system and Dynamic Pilot-Machine Cooperation. Existing descriptions of lock stages and related gameplay in this file are legacy implementation context, not requirements to retain after redesign. The new system is not yet implemented or locally verified; retain current architecture ownership and baseline procedures. The roadmap identifies its implementation sequence.
+
 ## 1. Authority Order
 
 Use the following authority order when sources disagree:
 
 1. The user's explicit instruction in the current conversation or task.
 2. `SESSION_NOTES.md`, for the current task only.
-3. `AI_CONTEXT.md`, for stable architecture and development rules.
-4. `docs/CURRENT_STATE.md`, for recently audited implementation status.
-5. `docs/ROADMAP.md`, for current priorities and sequencing.
-6. Current source code and authored data, as implementation truth.
-7. Archived documents, old roadmaps, and historical specifications.
+3. `AGENTS.md`, for repository operating rules.
+4. `docs/TARGETING_SYSTEM.md`, for accepted future targeting behavior.
+5. `AI_CONTEXT.md`, for stable architecture and development rules.
+6. `docs/CURRENT_STATE.md`, for recently audited implementation status.
+7. `docs/ROADMAP.md`, for current priorities and sequencing.
+8. Current source code and authored data, as implementation truth.
+9. Archived documents, old roadmaps, and historical specifications.
 
 Important rules:
 
@@ -400,7 +406,7 @@ It should organize information into meaningful groups.
 - Energy cost
 - Heat generation
 - Current target
-- Lock stage
+- Lock stage (legacy); after redesign, manual/locked state and current firing solution instead
 - Selected subsystem
 
 Rules:

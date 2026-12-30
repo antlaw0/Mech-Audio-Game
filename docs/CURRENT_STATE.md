@@ -160,6 +160,8 @@ npm run dev:playtest
 
 ### Targeting
 
+Design update (2026-12-30): the integrated manual/locked system in [Targeting System](TARGETING_SYSTEM.md) is accepted but Not Implemented. The following table and smoke-test entries describe the legacy code and are retained for baseline evidence, not acceptance criteria for the redesign. No new local test outcome is claimed.
+
 | Behavior | Status | Return-audit test |
 |---|---|---|
 | Target acquisition | Implemented, Needs Verification | Multiple targets and hysteresis |

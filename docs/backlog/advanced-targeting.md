@@ -3,6 +3,12 @@
 Last reviewed: 2026-07-18  
 Source: Deferred work extracted from the legacy implementation roadmap
 
+## Supersession note (2026-12-30)
+
+[Targeting System](../TARGETING_SYSTEM.md) is the accepted direction for new targeting development. This file preserves historical baseline checks and deferred ticket rationale; it is not the implementation specification for the redesign. In particular, do not implement Bronze/Silver/Gold/Platinum stage gates, guaranteed Platinum hits, stage-drop retarget penalties, or multiple remembered stage locks as requirements for the new system.
+
+T-V1/T-V2 remain useful for auditing legacy audio and subsystem behavior; T-1 is deferred and needs reevaluation, T-3 and T-4 are superseded by continuous solutions (any component selection cost is unresolved), and T-2/T-5 remain possible future work or audit inputs, not authorization to extend scope. Reuse existing layout and damage mechanisms and preserve current behavior until the approved phased redesign changes it.
+
 ## Purpose
 
 This file preserves advanced targeting work without allowing it to displace the playable-demo loop.

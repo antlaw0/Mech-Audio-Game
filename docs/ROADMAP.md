@@ -1,6 +1,6 @@
 # Mech Audio Game: Playable Demo Roadmap
 
-Last revised: 2026-07-18  
+Last revised: 2026-12-30  
 Target branch: `dev`
 
 ## 1. Roadmap Purpose
@@ -25,7 +25,7 @@ The demo is complete when a player can perform this loop:
 4. Select or understand the destination.
 5. Travel through the world.
 6. Encounter hostile entities.
-7. Fight using current movement, targeting, weapons, audio, heat, energy, and subsystem systems.
+7. Fight using movement, targeting, weapons, audio, heat, energy, and subsystem systems, including the integrated targeting redesign once verified.
 8. Collect loot from enemies or containers.
 9. Complete the mission objective.
 10. Return to the outpost.
@@ -41,7 +41,7 @@ The demo does not need a huge world. It needs one coherent world loop that prove
 
 ### Preserve working systems
 
-Do not rebuild movement, combat, targeting, inventory, loot, garage, audio, or world streaming unless the baseline identifies a blocking defect.
+Do not rebuild movement, combat, targeting, inventory, loot, garage, audio, or world streaming unless the baseline identifies a blocking defect or an explicit accepted redesign requires a focused change. The integrated targeting redesign below is such an approved direction; implementation still requires the local baseline and plan.
 
 ### Build narrow foundations
 
@@ -276,6 +276,18 @@ One developer command produces a compact report that can be pasted into ChatGPT 
 - Report generation does not mutate game state.
 
 ---
+
+# Targeting redesign: Dynamic Pilot-Machine Cooperation
+
+Status: Ready (T0 planning); implementation Not Started.  
+Priority: High; first focused gameplay redesign after baseline.  
+Dependencies: D0.2 and D0.3 baseline/verification, branch reconciliation, developer-approved implementation plan.
+
+Decision recorded 2026-12-30: replace legacy explicit lock levels and concurrent orientation/subsystem micromanagement with one integrated Manual Control / Target Lock system. The pilot delegates orientation while locked, retains movement and firing authority, and uses directional aim actions for optional subsystem navigation. Continuous weapon firing solutions and actual mechanical limitations determine effectiveness. No separate legacy playtest modes.
+
+The canonical design, proposed implementation sequence T0–T5, open decisions, source boundaries, and accessibility acceptance criteria are in [Targeting System](TARGETING_SYSTEM.md). This is not a report of working code. Existing demo milestones remain intact; revisit the ordering after the local baseline if a blocker is found.
+
+Local handoff: at the documentation audit, `main` was 10 commits ahead of `dev` (audio, input and update changes). Preserve both histories and reconcile the latest remote gameplay changes with the documentation on the local development branch before coding. Do not overwrite or force-reset local changes. Record the final baseline commit.
 
 # Phase D1: Player-Facing Pause UI
 
@@ -944,18 +956,19 @@ None of these should displace a critical demo ticket without a recorded reason.
 1. D0.1 Documentation and AI Context Reset
 2. D0.2 Fresh Local Baseline
 3. D0.3 One-Command Verification
-4. D1.1 Define and Preserve Existing UI Behavior
-5. D1.2 Separate Developer Tools from Player Pause
-6. D1.3 Player Pause Shell
-7. D1.4 Authoritative Mech Status
-8. D2.1 Common World Interaction Foundation
-9. D2.2 Garage Facility
-10. D3.1 Faction and Disposition Foundation
-11. D4.1 Mission Definitions and State
-12. D2.3 Minimal Shop and Currency
-13. D4.2 Objective Presentation and Navigation
-14. D3.3 Data-Driven Spawn Zones
-15. D5.1 through D5.5 Demo Region and readiness
+4. T0–T5 Targeting redesign (begin with local audit and approval; keep implementation phased; reassess if the baseline exposes a blocker)
+5. D1.1 Define and Preserve Existing UI Behavior
+6. D1.2 Separate Developer Tools from Player Pause
+7. D1.3 Player Pause Shell
+8. D1.4 Authoritative Mech Status
+9. D2.1 Common World Interaction Foundation
+10. D2.2 Garage Facility
+11. D3.1 Faction and Disposition Foundation
+12. D4.1 Mission Definitions and State
+13. D2.3 Minimal Shop and Currency
+14. D4.2 Objective Presentation and Navigation
+15. D3.3 Data-Driven Spawn Zones
+16. D5.1 through D5.5 Demo Region and readiness
 
 D0.4 and D0.5 can be inserted earlier when repeated debugging setup begins consuming significant time.
 

@@ -4,6 +4,12 @@ Created: 2026-08-27
 Target branch: `dev`  
 Roadmap item: D0.2 Fresh Local Baseline
 
+## Next local development handoff (2026-12-30)
+
+The accepted next gameplay redesign is [Targeting System](docs/TARGETING_SYSTEM.md). Complete or refresh the existing D0.2 baseline below first; retain any actual results and do not assume historic status is current. At the documentation audit, remote `main` was 10 commits ahead of `dev` with changes to audio/input/update. Reconcile those existing changes with the documentation locally without overwriting uncommitted work, record the resulting commit, and preserve a pre-redesign reference.
+
+Then open a focused T0 planning session: inspect current source, identify stage-dependent call sites, physical tracking and input paths, existing stat/weapon behavior, decide open gameplay questions, and present phased implementation plan for Anthony's approval before gameplay edits. Follow the spec's accessibility and verification criteria. The redesign is one integrated system, not three alternative player-facing modes. The baseline instructions below remain intact; the old suggested next ticket D1.1 is no longer automatically next ahead of targeting.
+
 ## 1. Session Outcome
 
 Complete the Windows, browser, audio, keyboard, NVDA, and gameplay baseline after the automated foundation passes.

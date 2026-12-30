@@ -260,6 +260,8 @@ Key pipeline:
 
 ### 12. Targeting + Awareness Systems
 
+Current architecture is described below. The accepted future design is specified in [Targeting System](TARGETING_SYSTEM.md): one integrated manual/locked control state, physically constrained automatic orientation, context-sensitive subsystem navigation, and continuous per-weapon solutions. The redesign does not change the current ownership boundaries in this documentation commit. Source and baseline checks establish actual behavior; keep collision, ECS damage, part resolution, input and audio as their existing authoritative owners.
+
 Modules:
 
 * `target-lock.ts`
@@ -454,4 +456,4 @@ This file is intended to be:
 * the “source of truth map” for architecture decisions
 * a stable mental model of the runtime
 
-Not a file index. Not exhaustive documentation.
+Not a file index. Not exhaustive documentation. For the targeting redesign, read `docs/TARGETING_SYSTEM.md` alongside this current architecture map.

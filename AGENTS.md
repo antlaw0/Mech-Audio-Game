@@ -7,11 +7,12 @@ These instructions apply to the entire repository.
 1. The user's current explicit instructions.
 2. `SESSION_NOTES.md` for the active task.
 3. This file for repository operating rules.
-4. `AI_CONTEXT.md` for stable architecture and ownership.
-5. `docs/CURRENT_STATE.md` for evidence-backed status.
-6. `docs/ROADMAP.md` for milestone order.
-7. Current source code and authored data as implementation truth.
-8. Archived documents as historical context only.
+4. `docs/TARGETING_SYSTEM.md` for the accepted targeting redesign and pilot-machine gameplay design (not current implementation status).
+5. `AI_CONTEXT.md` for stable architecture and ownership.
+6. `docs/CURRENT_STATE.md` for evidence-backed status.
+7. `docs/ROADMAP.md` for milestone order.
+8. Current source code and authored data as implementation truth.
+9. Archived documents as historical context only.
 
 Report conflicts instead of silently choosing an outdated document over current source.
 
@@ -22,6 +23,14 @@ Report conflicts instead of silently choosing an outdated document over current 
 - One task must have one outcome, defined scope, acceptance criteria, and verification commands.
 - Preserve unrelated local changes. Never reset, discard, or overwrite work merely to obtain a clean tree.
 - Avoid broad cleanup, framework replacement, combat retuning, or unrelated refactoring during a feature or bug fix.
+
+## Targeting redesign and local implementation
+
+- Before targeting work, read `docs/TARGETING_SYSTEM.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/FILE_OWNERSHIP.md`, and current source. Distinguish accepted future behavior from verified current behavior and proposals.
+- The accepted direction is one integrated Manual Control / Target Lock system, not three independently maintained playtest variants. Preserve the old implementation through Git.
+- The lock delegates orientation, not locomotion or normal firing. Directional aim bindings become subsystem navigation while locked; continuous weapon firing solutions replace player-managed tiers. Automation must obey physical constraints and audio-first requirements.
+- The first local task is the baseline/source audit and phased plan (T0); reconcile branch differences without overwriting work. Obtain Anthony's approval for material unresolved design rules and the implementation plan before major gameplay edits.
+- Historical stage-based instructions in the existing backlog or baseline documents describe legacy behavior, not requirements for the redesigned system. Update evidence-backed status only after verification.
 
 ## Authoritative data and calculations
 

@@ -15,6 +15,7 @@ Use this index to locate the owner of a behavior before editing. Source remains 
 | `packages/shared/src/index.ts` | Public exports for shared types and utilities. |
 | `package.json` | Root build, development, validation, test, and verification commands. |
 | `AGENTS.md` | Mandatory Codex operating and verification rules. |
+| `docs/TARGETING_SYSTEM.md` | Accepted pilot-machine targeting design, unresolved rules, implementation phases and accessibility acceptance criteria; not an implementation status report. |
 
 ## Input, focus, and UI
 
