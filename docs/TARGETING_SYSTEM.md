@@ -1,6 +1,6 @@
 # Targeting redesign and Dynamic Pilot-Machine Cooperation
 
-Decision date: 2026-12-30  
+Decision date: 2026-12-30; control amendment: 2026-12-31  
 Status: Accepted design direction; not implemented or playtested.  
 Scope: Mech Audio's real-time test-map combat. This document specifies intended behavior, not current implementation.
 
@@ -41,6 +41,18 @@ The chosen solution is one integrated, two-state control system. Playtest the tr
 - Target lock is not guaranteed hit quality. An agile target can outrun a slow mech's turn rate; the selected identity and physical alignment are distinct.
 - A continuously evaluated weapon firing solution replaces explicit Bronze/Silver/Gold/Platinum stages and stage-gated subsystem selection. Accuracy is affected by range, target speed/relative movement, alignment, weapon characteristics, stability, dexterity where supported, and the computer's effectiveness. Weapon-specific readiness and guidance remain meaningful; do not merge missile acquisition with the general lock indiscriminately.
 
+### Default keypad layout amendment (2026-12-31)
+
+Confirmed: move the four equipped-weapon selection actions from top-row Digit1–Digit4 to Numpad 1, 3, 7, and 9. These should select the same four equipped slots in both Manual Control and Target Lock; do not add weapons or change firing authority. The movement/aiming actions remain on the existing bindings (Numpad 4/6/8/2 by default), and Numpad 0 remains fire. Use the existing rebindable control registry and preserve custom bindings.
+
+Proposed, pending Anthony's confirmation: assign the corners spatially (Numpad 1 left hand, 3 right hand, 7 left shoulder, 9 right shoulder). The literal old slot order would instead assign 1 right hand and 3 left hand; do not silently assume which layout is intended.
+
+Anthony requested Numpad 5 for lock if currently unused. Source inspection confirmed it is actively bound to pitch recentering; therefore assignment is pending confirmation, not an approved replacement yet. Recommended: Numpad 5 becomes the lock toggle, retain the existing simultaneous look-up/look-down chord (default Numpad 8 + 2) to recenter while unlocked, and retain a rebindable standalone recenter action with a non-conflicting alternate binding if appropriate. While locked the direction actions must select components and must not trigger a pitch reset. Preserve manual recentering accessibility even when a keyboard cannot reliably register the chord.
+
+Migrating saved bindings: the current v2 localStorage loader overlays stored values on defaults. Define a versioned migration that changes old default mappings but preserves intentionally customized ones where possible, resolves collisions deterministically and announces any needed user action, and supports reset/rebinding. Audit help text, Num Lock behavior, debug keys, keyboard focus, FPS/debug mode, and hold/release/repeat behavior. Existing top-row weapon bindings should cease being defaults, not be silently retained as a second default mapping. Test new installs, old saved defaults, custom bindings/collisions, and weapon selection while locked and unlocked.
+
+See [T0 source audit](TARGETING_T0_AUDIT.md) for exact evidence and the remaining local baseline work.
+
 ### Shared rules
 
 - The pilot is the only source of the normal fire command in either state. No autonomous firing is in scope.
@@ -64,7 +76,7 @@ These are starting points to validate with Anthony before encoding material game
 
 Do not treat illustrative suggestions or absent stats as implemented. Resolve behavior where it affects the implementation phase; document approved choices here.
 
-1. Which existing binding will toggle lock? Inspect rebinding, Num Lock debug behavior, and existing shortcuts; choose an accessible conflict-free action rather than guessing a key. Decide behavior for Numpad 5/recenter and modifier keys while locked.
+1. Confirm corner-to-slot mapping and whether to repurpose occupied Numpad 5 from pitch recentering to target lock. If approved, finalize the alternate accessible recenter binding/chord and migration policy; decide modifier behavior while locked. See the 2026-12-31 amendment and T0 audit.
 2. Which targets qualify (cone, distance, LOS, factions, deterministic tie-breaks)? Can a candidate be cycled before explicit acquisition?
 3. How does lock persist through temporary obstruction, out-of-range motion, target streaming/despawn, computer/head failure, pause, death, respawn, loadout changes and multiple targets? Define retention limits, no blind auto-switch, and clear release/fallback.
 4. How do physical yaw and pitch behave with ground/flight state, recoil, existing pitch assistance, axis limits, angular velocity and different update rates? Is pitch camera-only in any current path? Define the desired authoritative aim axis without inventing physical chassis behavior.
@@ -99,9 +111,9 @@ Each phase is a focused task with its own acceptance criteria and verification. 
 
 T0. Baseline and source audit: reconcile branches without losing changes, record local smoke tests and verified baseline commit/tag, inventory stage-dependent call sites, existing aim/input/frame order and stats. Identify affected APIs, proposed decisions, dependencies, and focused regression tests. Present the plan to Anthony for approval before major code changes.
 
-T1. State and orientation: implement explicit lock/unlock identity and loss lifecycle; separate candidate targeting and physical tracking; route automatic yaw/pitch through existing orientation/limits; prove manual control and collision unaffected. Start with general targeting. Add state and deterministic tracking tests.
+T1. State and orientation: implement approved lock-toggle binding, one-shot input and explicit lock/unlock identity and loss lifecycle; separate candidate targeting and physical tracking; route automatic yaw/pitch through existing orientation/limits; prove manual control and collision unaffected. Start with general targeting. Add state and deterministic tracking tests.
 
-T2. Context-sensitive controls: reuse rebindable aim actions for locked subsystem navigation; preserve fire/movement and release; select general by default; handle invalid nodes and state transitions. Test repeated/held events, Num Lock, keyboard focus, pause, binding changes and lock failure.
+T2. Context-sensitive controls: implement confirmed weapon corner defaults and versioned binding migration; preserve recentering and update accessible help. Reuse rebindable aim actions for locked subsystem navigation; preserve fire/movement and release; select general by default; handle invalid nodes and state transitions. Test repeated/held events, Num Lock, keyboard focus, pause, binding changes and lock failure.
 
 T3. Weapon solution and component damage: audit existing spread/compensation and make continuous quality authoritative across modes; remove stage thresholds, gates and obsolete stage-based compensation; integrate selected component intent into actual shared hit/damage routing. Keep missile and melee-specific behavior correct. Use deterministic/seeded and statistical tests where appropriate.
 
@@ -117,7 +129,7 @@ Automated tests and manual verification complement each other. Record pass/fail/
 |---|---|
 | State | Valid lock selects exactly one enemy; pressing again immediately releases; no unexpected auto-switch; loss/destruction/streaming/reset obey approved policy and leave no stale selection or audio. |
 | Orientation | Manual yaw/pitch are available unlocked; locked tracks actual target center, respects mechanical turn/pitch limits, dt and collision; no snapping; fast target can outpace slow mech; unlock immediately returns control without stuck input. |
-| Input | Rebound direction actions navigate parts only while locked and rotate only while unlocked; one selection per intended action; movement, fire, mobility and weapon selection remain accessible; Num Lock/debug conflicts, key repeats, focus loss, menu and editable controls are tested. |
+| Input | Approved keypad weapon positions and lock binding work in both states; old stored defaults migrate without duplicate bindings, customizations are preserved where possible, and manual pitch recentering remains accessible. Rebound direction actions navigate parts only while locked and rotate only while unlocked; one selection per intended action; movement, fire, mobility and weapon selection remain accessible; Num Lock/debug conflicts, key repeats, focus loss, menu and editable controls are tested. |
 | Component routing | General selection works without navigating components. Directional selection works on supported layouts without tier gates; selected and destroyed/inaccessible parts follow agreed policy. Unlocked manual fire cannot intentionally select components. Existing direct, AOE, missile and melee paths preserve damage and resource constraints. |
 | Accuracy | Same weapon/platform mechanics in both states; alignment and range/relative speed produce meaningful differences; accuracy stays bounded and stable across frame rates; equipment and damage materially affect lawful assistance; no guaranteed hit solely for locking. |
 | Audio only | Without visuals, identify whether manual or locked, target acquisition/release/loss, direction/elevation/alignment, selected part, weapon readiness or degraded solution and relevant component destruction. Acquire, strafe, engage, switch parts, unlock, and aim manually using sound and keyboard. |
