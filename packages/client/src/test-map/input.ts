@@ -81,6 +81,23 @@ export function bindInput(
       return
     } // end if FPS mode input should bypass mech controls
 
+    if (matchesBoundControl(event, 'toggleTargetLock')) {
+      if (!event.repeat) input.targetLockTogglePending = true
+      event.preventDefault()
+      return
+    } // end target lock input edge
+
+    // Weapon selection must survive a keyup before the next simulation frame.
+    const weaponSlot = matchesBoundControl(event, 'selectRightHand') ? 'RightHand'
+      : matchesBoundControl(event, 'selectLeftHand') ? 'LeftHand'
+        : matchesBoundControl(event, 'selectShoulderLeft') ? 'ShoulderLeft'
+          : matchesBoundControl(event, 'selectShoulderRight') ? 'ShoulderRight' : null
+    if (weaponSlot !== null) {
+      if (!event.repeat) input.selectedWeaponSlot = weaponSlot
+      event.preventDefault()
+      return
+    } // end weapon selection input edge
+
     await audio.ensureAudio()
 
     if (shouldHandleDirectionalSnap(event)) {
@@ -173,22 +190,6 @@ export function bindInput(
       } // end if sonarPing
 
 
-
-      if (matchesBoundControl(event, 'selectRightHand')) {
-        input.selectedWeaponSlot = 'RightHand'
-      } // end if selectRightHand
-
-      if (matchesBoundControl(event, 'selectLeftHand')) {
-        input.selectedWeaponSlot = 'LeftHand'
-      } // end if selectLeftHand
-
-      if (matchesBoundControl(event, 'selectShoulderLeft')) {
-        input.selectedWeaponSlot = 'ShoulderLeft'
-      } // end if selectShoulderLeft
-
-      if (matchesBoundControl(event, 'selectShoulderRight')) {
-        input.selectedWeaponSlot = 'ShoulderRight'
-      } // end if selectShoulderRight
 
       if (matchesBoundControl(event, 'speakEnergy')) {
         input.speakEpPending = true
@@ -320,15 +321,6 @@ export function bindInput(
     } // end if sonarPing
 
 
-
-    if (
-      matchesBoundControl(event, 'selectRightHand') ||
-      matchesBoundControl(event, 'selectLeftHand') ||
-      matchesBoundControl(event, 'selectShoulderLeft') ||
-      matchesBoundControl(event, 'selectShoulderRight')
-    ) {
-      input.selectedWeaponSlot = null
-    } // end if Digit key released
 
     if (matchesBoundControl(event, 'speakEnergy')) {
       input.speakEpPending = false

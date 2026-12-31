@@ -6,7 +6,7 @@ Roadmap item: D0.2 Fresh Local Baseline
 
 ## Next local development handoff (updated 2026-12-31)
 
-T0 remote source audit is recorded in [docs/TARGETING_T0_AUDIT.md](docs/TARGETING_T0_AUDIT.md). Review the keypad amendment in the targeting specification: confirmed weapon corner key direction; Numpad 5 actually recenters pitch and replacing it requires Anthony's confirmation. Preserve the existing recenter capability. The remote audit found disjoint branch paths; local checkout/baseline and approval remain pending. Do not begin gameplay edits until these are resolved.
+T0 remote source audit is recorded in [docs/TARGETING_T0_AUDIT.md](docs/TARGETING_T0_AUDIT.md). Review the keypad amendment in the targeting specification: confirmed weapon corner key direction; Numpad 5 reassignment and spatial corner mapping approved. The reconciled isolated checkout passed the full automated baseline; Windows/NVDA/audio checks remain pending. Initial T1 tracking and keypad changes are in development; see the T0 audit and design. Do not claim manual verification.
 
 The accepted next gameplay redesign is [Targeting System](docs/TARGETING_SYSTEM.md). Complete or refresh the existing D0.2 baseline below first; retain any actual results and do not assume historic status is current. At the documentation audit, remote `main` was 10 commits ahead of `dev` with changes to audio/input/update. Reconcile those existing changes with the documentation locally without overwriting uncommitted work, record the resulting commit, and preserve a pre-redesign reference.
 

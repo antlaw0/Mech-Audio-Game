@@ -9,6 +9,7 @@ export type ControlActionId =
   | 'lookUp'
   | 'lookDown'
   | 'recenterPitch'
+  | 'toggleTargetLock'
   | 'jump'
   | 'fire'
   | 'reload'
@@ -39,7 +40,12 @@ export interface ControlBindingDefinition {
 
 export type ControlBindings = Record<ControlActionId, string>
 
-const STORAGE_KEY = 'mech.testMap.controlBindings.v2'
+const STORAGE_KEY = 'mech.testMap.controlBindings.v3'
+const LEGACY_STORAGE_KEY = 'mech.testMap.controlBindings.v2'
+const LEGACY_CHANGED_DEFAULTS: Partial<ControlBindings> = {
+  recenterPitch: 'Numpad5', selectRightHand: 'Digit1', selectLeftHand: 'Digit2',
+  selectShoulderLeft: 'Digit3', selectShoulderRight: 'Digit4'
+} // end legacy changed default bindings
 
 const CONTROL_BINDING_DEFINITIONS: readonly ControlBindingDefinition[] = [
   { id: 'toggleWorldMap', label: 'World map', description: 'Toggle the world map overlay.', section: 'Navigation', defaultCode: 'F2' },
@@ -51,17 +57,18 @@ const CONTROL_BINDING_DEFINITIONS: readonly ControlBindingDefinition[] = [
   { id: 'turnRight', label: 'Turn right', description: 'Rotate the mech right.', section: 'Movement', defaultCode: 'Numpad6' },
   { id: 'lookUp', label: 'Look up', description: 'Pitch the camera upward.', section: 'Movement', defaultCode: 'Numpad8' },
   { id: 'lookDown', label: 'Look down', description: 'Pitch the camera downward.', section: 'Movement', defaultCode: 'Numpad2' },
-  { id: 'recenterPitch', label: 'Recenter pitch', description: 'Quickly recenter pitch toward horizon.', section: 'Movement', defaultCode: 'Numpad5' },
+  { id: 'recenterPitch', label: 'Recenter pitch', description: 'Quickly recenter pitch toward horizon.', section: 'Movement', defaultCode: 'Digit5' }, // end recenterPitch binding definition
+  { id: 'toggleTargetLock', label: 'Toggle target lock', description: 'Acquire or release a target for automatic orientation.', section: 'Combat', defaultCode: 'Numpad5' }, // end toggle target lock definition
   { id: 'jump', label: 'Jump', description: 'Leap toward flight altitude, then fall back to support.', section: 'Movement', defaultCode: 'Space' },
   { id: 'fire', label: 'Fire weapon', description: 'Fire the active weapon.', section: 'Combat', defaultCode: 'Numpad0' },
   { id: 'reload', label: 'Reload', description: 'Reload the active ranged weapon.', section: 'Combat', defaultCode: 'Tab' },
   { id: 'melee', label: 'Melee attack', description: 'Use the melee weapon.', section: 'Combat', defaultCode: 'KeyR' },
   { id: 'flightToggle', label: 'Toggle flight', description: 'Switch between grounded and flight mode.', section: 'Combat', defaultCode: 'KeyF' },
   { id: 'sonarPing', label: 'Sonar ping', description: 'Emit a sonar pulse.', section: 'Navigation', defaultCode: 'KeyE' },
-  { id: 'selectRightHand', label: 'Equip right hand', description: 'Switch to the right-hand weapon slot.', section: 'Loadout', defaultCode: 'Digit1' },
-  { id: 'selectLeftHand', label: 'Equip left hand', description: 'Switch to the left-hand weapon slot.', section: 'Loadout', defaultCode: 'Digit2' },
-  { id: 'selectShoulderLeft', label: 'Equip left shoulder', description: 'Switch to the left shoulder weapon slot.', section: 'Loadout', defaultCode: 'Digit3' },
-  { id: 'selectShoulderRight', label: 'Equip right shoulder', description: 'Switch to the right shoulder weapon slot.', section: 'Loadout', defaultCode: 'Digit4' },
+  { id: 'selectRightHand', label: 'Equip right hand', description: 'Switch to the right-hand weapon slot.', section: 'Loadout', defaultCode: 'Numpad3' }, // end selectRightHand binding definition
+  { id: 'selectLeftHand', label: 'Equip left hand', description: 'Switch to the left-hand weapon slot.', section: 'Loadout', defaultCode: 'Numpad1' }, // end selectLeftHand binding definition
+  { id: 'selectShoulderLeft', label: 'Equip left shoulder', description: 'Switch to the left shoulder weapon slot.', section: 'Loadout', defaultCode: 'Numpad7' }, // end selectShoulderLeft binding definition
+  { id: 'selectShoulderRight', label: 'Equip right shoulder', description: 'Switch to the right shoulder weapon slot.', section: 'Loadout', defaultCode: 'Numpad9' }, // end selectShoulderRight binding definition
   { id: 'speakEnergy', label: 'Speak energy', description: 'Read out current EP.', section: 'Status', defaultCode: 'KeyG' },
   { id: 'speakHealth', label: 'Speak health', description: 'Read out current HP.', section: 'Status', defaultCode: 'KeyH' },
   { id: 'speakCoordinates', label: 'Speak coordinates', description: 'Read out the current world position.', section: 'Status', defaultCode: 'KeyT' },
@@ -84,34 +91,49 @@ function isStoredBindings(value: unknown): value is Partial<Record<ControlAction
   return typeof value === 'object' && value !== null
 } // end function isStoredBindings
 
-function loadBindings(): ControlBindings {
+/** Preserve custom bindings first, then assign conflict-free defaults. */
+export function resolveStoredBindings(value: unknown, legacy: boolean): ControlBindings {
   const defaults = createDefaultBindings()
+  const stored = isStoredBindings(value) ? value : {} // end empty stored bindings fallback
+  const resolved = {} as ControlBindings // end empty resolved bindings
+  const occupied = new Set<string>()
+  for (const definition of CONTROL_BINDING_DEFINITIONS) {
+    const code = stored[definition.id]
+    if (typeof code !== 'string' || !code.trim() || occupied.has(code)) {
+      continue
+    } // end if stored binding unavailable
+    if (legacy && LEGACY_CHANGED_DEFAULTS[definition.id] === code) {
+      continue
+    } // end if untouched legacy default
+    resolved[definition.id] = code
+    occupied.add(code)
+  } // end for stored bindings
+  for (const definition of CONTROL_BINDING_DEFINITIONS) {
+    if (resolved[definition.id]) continue
+    const alternatives = [defaults[definition.id], LEGACY_CHANGED_DEFAULTS[definition.id], ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter), ...Array.from('1234567890', digit => 'Digit' + digit), ...Array.from({ length: 24 }, /* end function-key range object */ (_, index) => 'F' + (index + 1))]
+    const code = alternatives.find(candidate => candidate && !occupied.has(candidate))
+    if (!code) throw new Error('No free control binding for ' + definition.id)
+    resolved[definition.id] = code
+    occupied.add(code)
+  } // end for unassigned actions
+  return resolved
+} // end function resolveStoredBindings
+
+function loadBindings(): ControlBindings {
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return defaults
-  }
-
-  const rawValue = window.localStorage.getItem(STORAGE_KEY)
-  if (!rawValue) {
-    return defaults
-  }
-
+    return createDefaultBindings()
+  } // end if no browser storage
   try {
-    const parsed = JSON.parse(rawValue) as unknown
-    if (!isStoredBindings(parsed)) {
-      return defaults
-    }
-
-    const nextBindings = { ...defaults }
-    for (const definition of CONTROL_BINDING_DEFINITIONS) {
-      const storedCode = parsed[definition.id]
-      if (typeof storedCode === 'string' && storedCode.length > 0) {
-        nextBindings[definition.id] = storedCode
-      }
-    }
-    return nextBindings
+    const current = window.localStorage.getItem(STORAGE_KEY)
+    const legacy = current === null ? window.localStorage.getItem(LEGACY_STORAGE_KEY) : null
+    const bindings = resolveStoredBindings(JSON.parse(current ?? legacy ?? '{}'), legacy !== null)
+    if (legacy !== null) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings))
+    } // end if legacy bindings migrated
+    return bindings
   } catch {
-    return defaults
-  }
+    return createDefaultBindings()
+  } // end storage fallback
 } // end function loadBindings
 
 function persistBindings(): void {

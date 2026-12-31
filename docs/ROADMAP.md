@@ -279,13 +279,13 @@ One developer command produces a compact report that can be pasted into ChatGPT 
 
 # Targeting redesign: Dynamic Pilot-Machine Cooperation
 
-Status: In Progress (T0 remote source audit complete; local baseline and design decisions pending); gameplay implementation Not Started.  
+Status: In Progress (T0 automated baseline passed; initial T1 tracking and keypad foundation implemented; Windows manual verification pending).
 Priority: High; first focused gameplay redesign after baseline.  
 Dependencies: D0.2 and D0.3 baseline/verification, branch reconciliation, developer-approved implementation plan.
 
 Decision recorded 2026-12-30: replace legacy explicit lock levels and concurrent orientation/subsystem micromanagement with one integrated Manual Control / Target Lock system. The pilot delegates orientation while locked, retains movement and firing authority, and uses directional aim actions for optional subsystem navigation. Continuous weapon firing solutions and actual mechanical limitations determine effectiveness. No separate legacy playtest modes.
 
-Control amendment (2026-12-31): move default equipped weapon selection to Numpad 1/3/7/9. Numpad 5 is currently pitch recentering; proposed lock binding and exact lower-corner mapping require confirmation. See [T0 audit](TARGETING_T0_AUDIT.md) and the design amendment. The canonical design, proposed implementation sequence T0–T5, open decisions, source boundaries, and accessibility acceptance criteria are in [Targeting System](TARGETING_SYSTEM.md). This is not a report of working code. Existing demo milestones remain intact; revisit the ordering after the local baseline if a blocker is found.
+Control amendment (2026-12-31): move default equipped weapon selection to Numpad 1/3/7/9. Approved Numpad 5 target lock; spatial corner mapping (1 left hand, 3 right hand, 7 left shoulder, 9 right shoulder). Top-row 5 and unlocked 8+2 recenter pitch. See [T0 audit](TARGETING_T0_AUDIT.md) and the design amendment. The canonical design, proposed implementation sequence T0–T5, open decisions, source boundaries, and accessibility acceptance criteria are in [Targeting System](TARGETING_SYSTEM.md). This is not a report of working code. Existing demo milestones remain intact; revisit the ordering after the local baseline if a blocker is found.
 
 Local handoff: at the documentation audit, `main` was 10 commits ahead of `dev` (audio, input and update changes). Preserve both histories and reconcile the latest remote gameplay changes with the documentation on the local development branch before coding. Do not overwrite or force-reset local changes. Record the final baseline commit.
 

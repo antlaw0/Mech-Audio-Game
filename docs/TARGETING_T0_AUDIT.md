@@ -1,7 +1,7 @@
 # T0 targeting baseline and source audit
 
 Date: 2026-12-31  
-Status: In Progress — remote source and branch audit complete; Windows baseline, binding decisions and implementation approval remain open.  
+Status: Automated baseline passed on reconciled isolated checkout; Windows/NVDA/audio smoke test remains open. Anthony approved the keypad design and proceeding.
 Scope: planning only. No gameplay code, authored parts, or saved data changed.
 
 ## Evidence reviewed
@@ -66,3 +66,18 @@ If the local working tree and branch state permit, update dev from origin/dev us
 4. Approve phased approach and confirm baseline results. Larger accuracy formulas, exact stat additions, audio patterns and balancing can be refined in their respective later phases.
 
 The accepted overall integrated design remains unchanged. This audit makes the next code work actionable without asserting untested functionality or silently resolving design choices.
+
+## Follow-up implementation session
+
+- Approved Numpad 5 target lock, spatial weapon corners (1 left hand, 3 right hand, 7 left shoulder, 9 right shoulder). Top-row 5 is standalone rebindable recenter; existing unlocked 8+2 chord retained.
+- Certificate-aware Git clone succeeded with the environment-provided CA bundle. Merged existing main history into isolated dev-derived branch, with no overlapping changes; main itself untouched. Baseline npm ci and npm run verify passed: 30/30 tests.
+- Initial tracking uses existing legal candidate scorer and preserves explicitly selected identity; provisional LOS/range grace is 0.75 seconds; dead/unloaded targets release immediately. The current weapon range is used for validity. Full manual gameplay, accessibility and balance remain pending.
+- Legacy weapon-specific refinement audio, missile acquisition and component damage routing require further phases.
+
+### Initial implementation verification
+
+- Clean merged code baseline: full verify passed (30 tests).
+- Initial T1 plus early T2 control changes: verify:quick passed; final full verify passed (35 tests including five new tests for explicit lock, retention/loss, bounded shortest-arc turning and saved binding migration). Current authored parts validation passed. No authored data modified.
+- Initial implementation selects general targeting; directional navigation changes selected component once a legacy firing candidate is in the lock box. Part-specific damage routing, dynamic firing-solution feedback and removal of residual stage-based missile/diagnostic logic are not complete. Direct projectiles now fire along actual player aim in both control states.
+- Track existing physical aim and movement limits; 0.75-second provisional retention across visibility/range interruptions. Weapon selection resets weapon-specific solution but preserves pilot lock identity subject to eligibility. Top-row 5 is the chosen alternate rebindable recenter key.
+- Windows manual checks required: new and migrated keypad mappings; lock on stationary/elevated/moving targets; movement and cover strafing while tracked; release without unwanted turn; change weapon while locked; acquire/no-candidate/loss feedback; NVDA focus, held/repeated key, quick taps, pitch chord and alternate recenter; missile guidance and direct-fire regression. Record actual results before marking T1/T2 verified.

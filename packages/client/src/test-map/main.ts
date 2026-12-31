@@ -31,12 +31,12 @@ import {
   spawnEnemyAtPosition,
   spawnEnemyFromConfigAtPosition,
   spawnPlayerBullet,
-  spawnPlayerBulletToward,
   type IncomingDamageType,
   spawnPlayerMissile,
   syncDynamicFlightHeights,
   stepCombatEcsWorld
 } from './combat-ecs.js'
+import { createPilotLockState, stepPilotLock } from './pilot-lock.js'
 import { createTargetLockState, updateTargetLock, type LockLevel, type TargetLockUpdate } from './target-lock.js'
 import {
   getAdjacentSubsystem,
@@ -73,6 +73,7 @@ import { createWorldMapOverlay } from './world-map-overlay.js'
 import {
   createWorldCollisionWorld,
   getWorldCollisionDiagnostics,
+  hasWorldLineOfSight3D,
   isPlayerBlocked,
   PLAYER_COLLISION_HEIGHT,
   resetWorldCollisionFrameMetrics,
@@ -824,7 +825,6 @@ function startTestMap(): void {
   let previousTargetCount = 0
   let targetRefinementSliceCursor = 0
   let ambienceSliceCursor = 0
-  let pitchAssistHasTargetLock = false
   let pitchAssistLockRefiningActive = false
   let pitchAssistTargetElevationOffset = 0
   let previousPitchAssistLockProgress = 0
@@ -1333,6 +1333,7 @@ function startTestMap(): void {
     input.lookDown = false
     input.subsystemSelectModifier = false
     input.pitchResetPending = false
+    input.targetLockTogglePending = false
     input.fireHeld = false
     input.firePending = false
     input.reloadPending = false
@@ -1982,7 +1983,7 @@ function startTestMap(): void {
       playerFireCooldownSeconds = 0
       hasPlayedEmptyClipForCurrentTriggerPull = false
       isReloading = false
-      resetTargetLockState()
+      resetTargetLockState(true)
       missileLockProgressMs = 0
       missileLockTargetId = null
       missileLockConfirmed = false
@@ -2042,7 +2043,7 @@ function startTestMap(): void {
     activeRangedSlot = requestedSlot
     playerWeapon = nextWeapon
     playerFireCooldownSeconds = 0
-    resetTargetLockState()
+    resetTargetLockState(true)
     missileLockProgressMs = 0
     missileLockTargetId = null
     missileLockConfirmed = false
@@ -4161,6 +4162,7 @@ function startTestMap(): void {
   spawnEnemyAtPosition(combatWorld, 268, 496, 'striker')
 
   const targetLockState = createTargetLockState()
+  const pilotLock = createPilotLockState()
   let latestLockUpdate: TargetLockUpdate = {
     justLocked: false,
     justLost: false,
@@ -4242,7 +4244,11 @@ function startTestMap(): void {
     return selectedTarget
   } // end function findMeleeDashTarget
 
-  const resetTargetLockState = (): void => {
+  const resetTargetLockState = (preservePilotLock = false): void => {
+    if (!preservePilotLock) {
+      pilotLock.targetId = null
+      pilotLock.unavailableSeconds = 0
+    } // end if full target lock reset
     targetLockState.currentTargetId = null
     targetLockState.lockProgress = 0
     targetLockState.targetScore = 0
@@ -4278,7 +4284,6 @@ function startTestMap(): void {
       horizontalOffset: 0,
       lockRateMultiplier: 0
     }
-    pitchAssistHasTargetLock = false
     pitchAssistLockRefiningActive = false
     pitchAssistTargetElevationOffset = 0
     previousPitchAssistLockProgress = 0
@@ -4504,6 +4509,7 @@ function startTestMap(): void {
     input.lookDown = false
     input.subsystemSelectModifier = false
     input.pitchResetPending = false
+    input.targetLockTogglePending = false
     input.toggleWorldMapPending = false
     input.reloadPending = false
     input.flightTogglePending = false
@@ -9410,7 +9416,44 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
     const cachedTurnRight = input.turnRight
     const cachedLookUp = input.lookUp
     const cachedLookDown = input.lookDown
-    const subsystemModifierHeld = !dashActive && input.subsystemSelectModifier
+    const pilotTargets = input.targetLockTogglePending || pilotLock.targetId !== null
+      ? [...latestCombatRender.enemies, ...latestCombatRender.tanks]
+        .filter(target => target.alive && worldStreaming.isPositionActive(target.x, target.y))
+      : []
+    const selectedPilotTarget = pilotTargets.find(target => target.id === pilotLock.targetId)
+    const visibleForPilot = (target: TargetableEnemyRender): boolean =>
+      Math.hypot(target.x - player.x, target.y - player.y) <= playerWeapon.lockOnRange
+      && hasWorldLineOfSight3D(collisionWorld,
+        { x: player.x, y: player.y, z: (player.z ?? 0) + PLAYER_HEIGHT }, // end player eye position
+        { x: target.x, y: target.y, z: target.height + PLAYER_HEIGHT }) // end target center position
+    const togglePilotLock = input.targetLockTogglePending && (!dashActive || pilotLock.targetId !== null) && !isDebugFpsModeEnabled && player.hp > 0
+    input.targetLockTogglePending = false
+    const pilotCandidate = togglePilotLock && pilotLock.targetId === null
+      ? updateTargetLock(createTargetLockState(), player, [...pilotTargets].sort((a, b) => a.id - b.id),
+        collisionWorld, playerWeapon.lockOnRange, playerWeapon.horizontalLockAngle, playerWeapon.verticalLockAngle).lockedTarget
+      : null
+    const selectedVisible = selectedPilotTarget !== undefined && visibleForPilot(selectedPilotTarget)
+    const pilotLockEvent = stepPilotLock(pilotLock, togglePilotLock, pilotCandidate?.id ?? null,
+      selectedPilotTarget !== undefined && !isDebugFpsModeEnabled && player.hp > 0,
+      selectedVisible, deltaSeconds)
+    if (pilotLockEvent !== null) {
+      resetTargetLockState(true)
+      const message = pilotLockEvent === 'acquired' ? 'Target lock engaged'
+        : pilotLockEvent === 'released' ? 'Manual control'
+          : pilotLockEvent === 'lost' ? 'Target lost. Manual control' : 'No target in range'
+      if (runtimeDebugSpeechStatusElement instanceof HTMLElement) runtimeDebugSpeechStatusElement.textContent = message
+      if ('speechSynthesis' in window) {
+        const utterance = new SpeechSynthesisUtterance(message)
+        window.speechSynthesis.speak(utterance)
+      } // end if speech feedback available
+      if (pilotLockEvent === 'lost' || pilotLockEvent === 'released') audio.playLockLostChirp()
+      if (pilotLockEvent === 'unavailable') audio.playNegativeActionTone()
+    } // end if pilot lock transition
+    const trackedTarget = pilotLock.targetId === null ? null : pilotCandidate ?? selectedPilotTarget
+    const automaticAim = !dashActive && !isDebugFpsModeEnabled && trackedTarget && (pilotCandidate !== null || selectedVisible)
+      ? { yaw: Math.atan2(trackedTarget.y - player.y, trackedTarget.x - player.x), pitch: getTargetElevationOffset(trackedTarget) } // end delegated aim
+      : undefined
+    const subsystemModifierHeld = !dashActive && pilotLock.targetId !== null
 
     if (dashActive) {
       input.firePending = false
@@ -9442,7 +9485,8 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       input.speakDestinationPending = false
     } // end if dash should lock out non-trajectory controls
 
-    const frameInput: InputState = { ...input }
+    const frameInput: InputState = { ...input } // end frame input snapshot
+    input.pitchResetPending = false
     if (isDebugFpsModeEnabled) {
       frameInput.moveForward = false
       frameInput.moveBack = false
@@ -9480,7 +9524,9 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       frameInput.turnRight = false
       frameInput.lookUp = false
       frameInput.lookDown = false
-    } // end if subsystem-selection modifier remaps directional inputs
+      frameInput.pitchResetPending = false
+      input.pitchResetPending = false
+    } // end if target lock delegates orientation
     if (dashActive) {
       frameInput.moveForward = false
       frameInput.moveBack = false
@@ -9520,11 +9566,12 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
           maxHorizontalSpeed: flightSpeedLimit,
           stability: flightRuntimeProfile.stability
         },
+        automaticAim,
         pitchAssistContext: {
-          hasTargetLock: pitchAssistHasTargetLock,
-          lockRefiningActive: pitchAssistLockRefiningActive,
-          targetElevationOffset: pitchAssistTargetElevationOffset
-        },
+          hasTargetLock: pilotLock.targetId !== null,
+          lockRefiningActive: pilotLock.targetId !== null && pitchAssistLockRefiningActive,
+          targetElevationOffset: pilotLock.targetId !== null ? pitchAssistTargetElevationOffset : 0
+        }, // end pitch assist context
         collisionWorld,
         ignorePlayerCollision: devGhostMode,
         movementProfile,
@@ -10056,7 +10103,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         latestLockUpdate = updateTargetLock(
           targetLockState,
           player,
-          lockCandidateSlice.slice,
+          pilotLock.targetId === null ? lockCandidateSlice.slice : lockTargets.filter(target => target.id === pilotLock.targetId),
           collisionWorld,
           playerWeapon.lockOnRange,
           playerWeapon.horizontalLockAngle,
@@ -10097,7 +10144,6 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     devTargetLockMaxProgress = maxLockProgress
     const lockProgressDelta = targetLockState.lockProgress - previousPitchAssistLockProgress
     previousPitchAssistLockProgress = targetLockState.lockProgress
-    pitchAssistHasTargetLock = lockUpdate.currentTargetId !== null
     pitchAssistLockRefiningActive = lockUpdate.currentTargetId !== null && lockProgressDelta > 0.01
     pitchAssistTargetElevationOffset = getTargetElevationOffset(lockUpdate.lockedTarget)
 
@@ -10122,9 +10168,9 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     )
 
     const currentLockLevel = getLockLevelFromProgress(targetLockState.lockProgress)
-    const isBronzeLock = lockUpdate.lockedTarget !== null && currentLockLevel === 'Bronze'
+    const isBronzeLock = pilotLock.targetId !== null && lockUpdate.lockedTarget !== null && currentLockLevel === 'Bronze'
 
-    if (lockUpdate.lockedTarget === null) {
+    if (pilotLock.targetId === null || lockUpdate.lockedTarget === null) {
       previousSubsystemTargetId = null
       targetLockState.selectedSubsystem = null
       wasSubsystemSelectionUnlocked = false
@@ -10133,15 +10179,15 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     } else {
       const targetEntity: TargetLayoutEntity = { layoutId: lockUpdate.lockedTarget.layoutId }
       const targetChanged = previousSubsystemTargetId !== lockUpdate.lockedTarget.id
-      const subsystemUnlocked = currentLockLevel !== 'Bronze'
+      const subsystemUnlocked = true
       const subsystemJustUnlocked = subsystemUnlocked && !wasSubsystemSelectionUnlocked
 
       if (targetChanged) {
         previousSubsystemTargetId = lockUpdate.lockedTarget.id
-        targetLockState.selectedSubsystem = getInitialSelectedSubsystem(targetEntity)
+        targetLockState.selectedSubsystem = null
       } // end if lock target changed
 
-      if (subsystemUnlocked) {
+      if (subsystemUnlocked && targetLockState.selectedSubsystem !== null) {
         const previousSubsystem = targetLockState.selectedSubsystem
         const validSubsystem = resolveValidSelectedSubsystem(targetEntity, previousSubsystem)
         if (previousSubsystem !== null && validSubsystem !== previousSubsystem) {
@@ -10170,24 +10216,20 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
               : null
 
       if (navDirection !== null) {
-        if (!subsystemUnlocked) {
-          announceBlockedAction('subsystem-lock-bronze', 'Subsystem controls disabled at Bronze lock')
+        const currentSubsystem = targetLockState.selectedSubsystem
+        if (currentSubsystem === null) {
+          targetLockState.selectedSubsystem = getInitialSelectedSubsystem(targetEntity)
         } else {
-          const currentSubsystem = targetLockState.selectedSubsystem
-          if (currentSubsystem === null) {
-            targetLockState.selectedSubsystem = getInitialSelectedSubsystem(targetEntity)
-          } else {
-            const adjacentSubsystem = getAdjacentSubsystem(targetEntity, currentSubsystem, navDirection)
-            if (adjacentSubsystem !== null) {
-              targetLockState.selectedSubsystem = adjacentSubsystem.nodeId
-            }
+          const adjacentSubsystem = getAdjacentSubsystem(targetEntity, currentSubsystem, navDirection)
+          if (adjacentSubsystem !== null) {
+            targetLockState.selectedSubsystem = adjacentSubsystem.nodeId
           }
-          const postNavigationSubsystem = resolveValidSelectedSubsystem(targetEntity, targetLockState.selectedSubsystem)
-          if (targetLockState.selectedSubsystem !== null && postNavigationSubsystem !== targetLockState.selectedSubsystem) {
-            announceBlockedAction('subsystem-unavailable', 'Subsystem unavailable')
-          } // end if post-navigation subsystem became invalid
-          targetLockState.selectedSubsystem = postNavigationSubsystem
-        } // end if subsystem controls are unlocked
+        }
+        const postNavigationSubsystem = resolveValidSelectedSubsystem(targetEntity, targetLockState.selectedSubsystem)
+        if (targetLockState.selectedSubsystem !== null && postNavigationSubsystem !== targetLockState.selectedSubsystem) {
+          announceBlockedAction('subsystem-unavailable', 'Subsystem unavailable')
+        } // end if post-navigation subsystem became invalid
+        targetLockState.selectedSubsystem = postNavigationSubsystem
       } // end if navigation direction was pressed
 
       if (subsystemUnlocked && targetLockState.selectedSubsystem !== null) {
@@ -10656,46 +10698,27 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
           } // end if missile shot blocked or fired
         } else {
           audio.stopMinigunFiringLoop()
-          const effectiveDirectFireAccuracy = isBronzeLock ? 0 : playerWeapon.accuracy
+          const effectiveDirectFireAccuracy = playerWeapon.accuracy
           audio.fireGunshot(playerWeapon.fireSoundPath)
           updateState.muzzleFlashTimer = MUZZLE_FLASH_DURATION
           if (playerWeapon.fireRateCooldownSeconds > 0) {
             playerFireCooldownSeconds = playerWeapon.fireRateCooldownSeconds
           } // end if fire rate applies
-          if (lockUpdate.lockedTarget !== null) {
-            spawnPlayerBulletToward(
-              combatWorld,
-              player,
-              lockUpdate.lockedTarget.x,
-              lockUpdate.lockedTarget.y,
-              lockUpdate.lockedTarget.height + PLAYER_HEIGHT,
-              effectiveDirectFireAccuracy,
-              speedFraction,
-              playerWeapon.stability ?? 1,
-              effectiveWeaponDamagePerShot,
-              playerWeapon.bulletSpeed,
-              playerWeapon.maxRange,
-              playerWeapon.projectileSize,
-              playerWeapon.projectileType,
-              playerWeapon.projectileCount,
-              effectiveWeaponSpreadDegrees
-            )
-          } else {
-            spawnPlayerBullet(
-              combatWorld,
-              player,
-              effectiveWeaponDamagePerShot,
-              playerWeapon.bulletSpeed,
-              playerWeapon.maxRange,
-              playerWeapon.projectileSize,
-              playerWeapon.projectileType,
-              effectiveDirectFireAccuracy,
-              speedFraction,
-              playerWeapon.stability ?? 1,
-              playerWeapon.projectileCount,
-              effectiveWeaponSpreadDegrees
-            )
-          } // end if locked target for accuracy cone
+          spawnPlayerBullet(
+            combatWorld,
+            player,
+            effectiveWeaponDamagePerShot,
+            playerWeapon.bulletSpeed,
+            playerWeapon.maxRange,
+            playerWeapon.projectileSize,
+            playerWeapon.projectileType,
+            effectiveDirectFireAccuracy,
+            speedFraction,
+            playerWeapon.stability ?? 1,
+            playerWeapon.projectileCount,
+            effectiveWeaponSpreadDegrees
+          )
+
           if (shotEnergyCost > 0) {
             consumePlayerEnergy(shotEnergyCost)
           }

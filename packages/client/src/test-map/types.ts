@@ -33,6 +33,7 @@ export interface InputState {
   jumpPending: boolean
   subsystemSelectModifier: boolean
   pitchResetPending: boolean
+  targetLockTogglePending: boolean
   fireHeld: boolean
   firePending: boolean
   reloadPending: boolean

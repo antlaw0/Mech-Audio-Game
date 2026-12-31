@@ -1,7 +1,7 @@
 # Targeting redesign and Dynamic Pilot-Machine Cooperation
 
 Decision date: 2026-12-30; control amendment: 2026-12-31  
-Status: Accepted design direction; not implemented or playtested.  
+Status: Accepted design; initial T1 tracking and keypad foundations implemented, pending Windows manual playtest. T2–T5 remain incomplete.
 Scope: Mech Audio's real-time test-map combat. This document specifies intended behavior, not current implementation.
 
 ## 1. Why change the system?
@@ -45,9 +45,9 @@ The chosen solution is one integrated, two-state control system. Playtest the tr
 
 Confirmed: move the four equipped-weapon selection actions from top-row Digit1–Digit4 to Numpad 1, 3, 7, and 9. These should select the same four equipped slots in both Manual Control and Target Lock; do not add weapons or change firing authority. The movement/aiming actions remain on the existing bindings (Numpad 4/6/8/2 by default), and Numpad 0 remains fire. Use the existing rebindable control registry and preserve custom bindings.
 
-Proposed, pending Anthony's confirmation: assign the corners spatially (Numpad 1 left hand, 3 right hand, 7 left shoulder, 9 right shoulder). The literal old slot order would instead assign 1 right hand and 3 left hand; do not silently assume which layout is intended.
+Approved spatial layout: Numpad 1 left hand, 3 right hand, 7 left shoulder, 9 right shoulder.
 
-Anthony requested Numpad 5 for lock if currently unused. Source inspection confirmed it is actively bound to pitch recentering; therefore assignment is pending confirmation, not an approved replacement yet. Recommended: Numpad 5 becomes the lock toggle, retain the existing simultaneous look-up/look-down chord (default Numpad 8 + 2) to recenter while unlocked, and retain a rebindable standalone recenter action with a non-conflicting alternate binding if appropriate. While locked the direction actions must select components and must not trigger a pitch reset. Preserve manual recentering accessibility even when a keyboard cannot reliably register the chord.
+Approved: Numpad 5 toggles target lock. Retain Numpad 8 + 2 together for pitch recenter while unlocked; the standalone rebindable recenter action defaults to top-row 5 (Digit5), chosen as a free fallback. Locked directions navigate components, not pitch reset.
 
 Migrating saved bindings: the current v2 localStorage loader overlays stored values on defaults. Define a versioned migration that changes old default mappings but preserves intentionally customized ones where possible, resolves collisions deterministically and announces any needed user action, and supports reset/rebinding. Audit help text, Num Lock behavior, debug keys, keyboard focus, FPS/debug mode, and hold/release/repeat behavior. Existing top-row weapon bindings should cease being defaults, not be silently retained as a second default mapping. Test new installs, old saved defaults, custom bindings/collisions, and weapon selection while locked and unlocked.
 
@@ -76,7 +76,7 @@ These are starting points to validate with Anthony before encoding material game
 
 Do not treat illustrative suggestions or absent stats as implemented. Resolve behavior where it affects the implementation phase; document approved choices here.
 
-1. Confirm corner-to-slot mapping and whether to repurpose occupied Numpad 5 from pitch recentering to target lock. If approved, finalize the alternate accessible recenter binding/chord and migration policy; decide modifier behavior while locked. See the 2026-12-31 amendment and T0 audit.
+1. Keypad layout approved; verify real keyboard chord, custom-binding migration and alternate recenter key with NVDA. Decide component navigation fallback and removal of residual legacy modifier behavior.
 2. Which targets qualify (cone, distance, LOS, factions, deterministic tie-breaks)? Can a candidate be cycled before explicit acquisition?
 3. How does lock persist through temporary obstruction, out-of-range motion, target streaming/despawn, computer/head failure, pause, death, respawn, loadout changes and multiple targets? Define retention limits, no blind auto-switch, and clear release/fallback.
 4. How do physical yaw and pitch behave with ground/flight state, recoil, existing pitch assistance, axis limits, angular velocity and different update rates? Is pitch camera-only in any current path? Define the desired authoritative aim axis without inventing physical chassis behavior.

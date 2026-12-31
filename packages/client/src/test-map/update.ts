@@ -14,6 +14,7 @@ import {
 import { AUDIO_CONFIG } from './audio-config.js'
 import { normalizeAngle } from './audio-utils.js'
 import { getTopSurfaceHeight, isPlayerBlocked, type WorldCollisionWorld, WORLD_WALL_HEIGHT } from './world-collision.js'
+import { limitedAimStep, shortestAimError } from './pilot-lock.js'
 import type { AudioController, InputState, Player } from './types.js'
 
 const PLAYER_FALL_GRAVITY = 13.5
@@ -83,6 +84,7 @@ export interface UpdateEnvironment {
   flightAltitude: number
   flightConfig: FlightRuntimeConfig
   pitchAssistContext?: PitchAssistContext
+  automaticAim?: { yaw: number; pitch: number } // end automatic aim angles
   collisionWorld: WorldCollisionWorld
   ignorePlayerCollision?: boolean
   movementProfile: MovementArchetypeProfile
@@ -216,11 +218,13 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
     state.pitchHardRecenterTimeRemainingSeconds = 0
   } // end if hard recenter timer state is uninitialized
   const angleBeforeTurn = player.angle
-  const turnInput = fpsModeEnabled ? 0 : ((input.turnRight ? 1 : 0) - (input.turnLeft ? 1 : 0))
+  const automaticAim = fpsModeEnabled ? undefined : environment.automaticAim
+  const yawError = automaticAim ? shortestAimError(player.angle, automaticAim.yaw) : 0
+  const turnInput = fpsModeEnabled ? 0 : automaticAim ? Math.sign(yawError) : ((input.turnRight ? 1 : 0) - (input.turnLeft ? 1 : 0))
   if (turnInput !== 0) {
     const isFlying = player.isFlying || player.flightState === 'ascending' || player.flightState === 'airborne'
     if (isFlying) {
-      player.angle += turnInput * TURN_SPEED * deltaSeconds
+      player.angle += automaticAim ? limitedAimStep(yawError, TURN_SPEED * deltaSeconds) : turnInput * TURN_SPEED * deltaSeconds
     } else {
       const mobilityType = movementProfile.mobilityType
       let turnScale = 1
@@ -240,7 +244,8 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
         turnScale = 0.95
       }
 
-      player.angle += turnInput * movementProfile.turnRate * weightFactor * turnScale * deltaSeconds
+      const maximumTurn = movementProfile.turnRate * weightFactor * turnScale * deltaSeconds
+      player.angle += automaticAim ? limitedAimStep(yawError, maximumTurn) : turnInput * maximumTurn
     }
   } // end if turn input
 
@@ -591,7 +596,7 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
     } // end if heading cue should play
   } // end if snap handled
 
-  if (input.pitchResetPending) {
+  if (input.pitchResetPending && !automaticAim) {
     input.pitchResetPending = false
     const wasOffCenter = Math.abs(state.currentPitch) > 0.001
     state.targetPitchVelocity = 0
@@ -615,7 +620,13 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
     state.targetElevationOffset = targetElevationOffset
   } else {
     const lookInputAxis = (input.lookDown ? 1 : 0) - (input.lookUp ? 1 : 0)
-    if (lookInputAxis !== 0) {
+    if (automaticAim) {
+      state.pitchHardRecenterTimeRemainingSeconds = 0
+      const pitchError = clamp(automaticAim.pitch, -maxPitchAngle, maxPitchAngle) - state.currentPitch
+      const brakingVelocity = Math.sqrt(2 * pitchAcceleration * Math.abs(pitchError))
+      state.targetPitchVelocity = Math.sign(pitchError) * Math.min(maxPitchSpeed, brakingVelocity)
+      state.pitchVelocity = moveToward(state.pitchVelocity, state.targetPitchVelocity, pitchAcceleration * deltaSeconds)
+    } /* end automatic aim branch */ else if (lookInputAxis !== 0) {
       state.pitchHardRecenterTimeRemainingSeconds = 0
       state.targetPitchVelocity = lookInputAxis * maxPitchSpeed
       state.pitchVelocity = moveToward(
@@ -638,8 +649,15 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
     }
 
     state.pitchVelocity = clamp(state.pitchVelocity, -maxPitchSpeed, maxPitchSpeed)
+    const proposedPitchStep = state.pitchVelocity * deltaSeconds
+    const pitchError = automaticAim ? clamp(automaticAim.pitch, -maxPitchAngle, maxPitchAngle) - state.currentPitch : 0
+    const pitchStep = automaticAim && Math.sign(proposedPitchStep) === Math.sign(pitchError)
+      ? limitedAimStep(pitchError, Math.abs(proposedPitchStep)) : proposedPitchStep
+    if (automaticAim && Math.abs(pitchStep) >= Math.abs(pitchError) && Math.sign(pitchStep) === Math.sign(pitchError)) {
+      state.pitchVelocity = 0
+    } // end if automatic pitch reaches desired angle
     state.currentPitch = clamp(
-      state.currentPitch + (state.pitchVelocity * deltaSeconds),
+      state.currentPitch + pitchStep,
       -maxPitchAngle,
       maxPitchAngle
     )
