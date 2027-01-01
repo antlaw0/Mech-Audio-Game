@@ -6,17 +6,8 @@ const TARGET_LOCK_HYSTERESIS_THRESHOLD = 0.08
 const BASE_LOCK_REFINEMENT_RATE = 12
 const BASE_LOCK_DECAY_PER_SECOND = 21
 const LOCK_MAX_PROGRESS = 100
-const ECM_INTERFERENCE_MIN_OBSTRUCTION = 0.0001
 const LOCK_AIM_RATE_EXPONENT = 2
 
-const LOCK_LEVEL_CAP_PROGRESS: Readonly<Record<LockLevel, number>> = {
-  Bronze: 24,
-  Silver: 59,
-  Gold: 84,
-  Platinum: 100
-}
-
-export type LockLevel = 'Bronze' | 'Silver' | 'Gold' | 'Platinum'
 
 export interface TargetLockModifiers {
   deltaSeconds: number
@@ -26,7 +17,6 @@ export interface TargetLockModifiers {
   computerLockRetention: number
   chipLockMultiplier: number
   ecmResistance: number
-  maxLockLevel: LockLevel
   lockGainMultiplier: number
 }
 
@@ -47,9 +37,6 @@ function clampPositive(value: number, fallback = 1): number {
   return value
 }
 
-function getMaxProgressForLevel(level: LockLevel): number {
-  return LOCK_LEVEL_CAP_PROGRESS[level] ?? LOCK_MAX_PROGRESS
-}
 
 function getResolvedModifiers(input?: Partial<TargetLockModifiers>): TargetLockModifiers {
   return {
@@ -60,7 +47,6 @@ function getResolvedModifiers(input?: Partial<TargetLockModifiers>): TargetLockM
     computerLockRetention: clampPositive(input?.computerLockRetention ?? 1, 1),
     chipLockMultiplier: clampPositive(input?.chipLockMultiplier ?? 1, 1),
     ecmResistance: clampPositive(input?.ecmResistance ?? 1, 1),
-    maxLockLevel: input?.maxLockLevel ?? 'Platinum',
     lockGainMultiplier: clampPositive(input?.lockGainMultiplier ?? 1, 1)
   }
 }
@@ -186,7 +172,7 @@ export interface TargetLockUpdate {
   lockedTarget: TargetableEnemyRender | null
   /** The currently selected tank id, or null if nothing qualifies. */
   currentTargetId: number | null
-  /** Instant bronze lock progress for the currently selected target. */
+  /** Continuous lock progress for the currently selected target. */
   lockProgress: number
   /** Score for the currently selected target. */
   targetScore: number
@@ -235,7 +221,6 @@ export function updateTargetLock(
     centerError: number
     horizontalOffset: number
     ecmResistanceFactor: number
-    ecmInterferenceActive: boolean
   }
 
   let bestCandidate: Candidate | null = null
@@ -300,7 +285,6 @@ export function updateTargetLock(
     const movementPenalty = getTargetMovementPenalty(target)
     const ecmObstruction = clamp01(target.ecmObstruction ?? 0)
     const ecmResistanceFactor = clamp01(1 - (ecmObstruction * (1 / Math.max(0.0001, resolvedModifiers.ecmResistance))))
-    const ecmInterferenceActive = ecmObstruction >= ECM_INTERFERENCE_MIN_OBSTRUCTION
 
     const candidate: Candidate = {
       target,
@@ -311,7 +295,6 @@ export function updateTargetLock(
       centerError: scoreData.centerError,
       horizontalOffset: scoreData.horizontalOffset,
       ecmResistanceFactor,
-      ecmInterferenceActive
     }
 
     if (target.id === previousLockedId) {
@@ -346,13 +329,10 @@ export function updateTargetLock(
   const horizontalOffset = Math.max(-1, Math.min(1, selectedCandidate?.horizontalOffset ?? 0))
   const lockRateMultiplier = Math.pow(1 - centerError, LOCK_AIM_RATE_EXPONENT)
 
-  const modifierMaxProgress = getMaxProgressForLevel(resolvedModifiers.maxLockLevel)
   let nextProgress = 0
 
   if (selectedCandidate) {
-    const targetMaxProgress = selectedCandidate.ecmInterferenceActive
-      ? Math.min(modifierMaxProgress, getMaxProgressForLevel('Bronze'))
-      : modifierMaxProgress
+    const targetMaxProgress = LOCK_MAX_PROGRESS * selectedCandidate.ecmResistanceFactor
     const canResumeRetained = previousLockedId === null && previousRetainedId === selectedCandidate.target.id
     const startsFromPreviousTarget = previousLockedId === selectedCandidate.target.id || canResumeRetained
     const baseProgress = startsFromPreviousTarget ? previousProgress : 0
@@ -385,7 +365,7 @@ export function updateTargetLock(
   }
 
   state.currentTargetId = newLockedId
-  state.lockProgress = Math.max(0, Math.min(modifierMaxProgress, nextProgress))
+  state.lockProgress = Math.max(0, Math.min(LOCK_MAX_PROGRESS, nextProgress))
   state.targetScore = resolvedScore
   state.isTargetInLockBox = hasLock
   state.centerError = centerError

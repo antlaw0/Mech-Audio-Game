@@ -61,7 +61,16 @@ function isTraceEnabled(): boolean {
 
 function normalizePayload(payload: TracePayload): TracePayload {
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-    return payload
+    // Frame counters are flat. Copy them without paying for a deep clone every frame.
+    try {
+      for (const key of Object.keys(payload)) {
+        const value = payload[key]
+        if ((typeof value === 'object' && value !== null) || typeof value === 'function' || typeof value === 'symbol') return structuredClone(payload)
+      } // nested facts
+      return { ...payload } // own flat values
+    } catch { // diagnostic failures must not interrupt gameplay
+      return { unavailable:true } // unsupported value
+    } // clone
   }
 
   return {}
@@ -82,14 +91,14 @@ class CircularTraceBuffer {
     this.size = Math.min(this.size + 1, this.capacity)
   }
 
-  public snapshot(): TraceEvent[] {
+  public snapshot(limit = this.size): TraceEvent[] {
     const values: TraceEvent[] = []
     const startIndex = this.size === this.capacity ? this.writeIndex : 0
-    for (let index = 0; index < this.size; index += 1) {
+    for (let index = Math.max(0,this.size - limit); index < this.size; index += 1) {
       const slotIndex = (startIndex + index) % this.capacity
       const value = this.buffer[slotIndex]
       if (value) {
-        values.push(value)
+        values.push(structuredClone(value))
       }
     }
     return values
@@ -97,6 +106,12 @@ class CircularTraceBuffer {
 } // end class CircularTraceBuffer
 
 const traceBuffer = new CircularTraceBuffer(DEFAULT_BUFFER_SIZE)
+// Retain important facts beyond the short window of per-frame activity.
+const significant = new CircularTraceBuffer(32)
+export function getSignificantTraceEvents(): TraceEvent[] {
+  return significant.snapshot()
+} // significant facts
+
 const scopeStack: string[] = []
 
 function emitInternal(input: TraceInputEvent): void {
@@ -107,14 +122,16 @@ function emitInternal(input: TraceInputEvent): void {
   const event: TraceEvent = {
     domain: input.domain,
     event: input.event,
+    level: input.level,
     payload: normalizePayload(input.payload),
     timestamp: new Date().toISOString(),
     actor: input.actor,
     system: input.system,
-    tags: input.tags
+    tags: input.tags?.slice()
   }
 
   traceBuffer.push(event)
+  if (event.level === 'critical' || event.level === 'decision') significant.push(event)
 } // end function emitInternal
 
 export const trace = {
@@ -169,8 +186,7 @@ export function getLatestTraceEvents(n: number): TraceEvent[] {
   if (count <= 0) {
     return []
   }
-  const events = traceBuffer.snapshot()
-  return events.slice(Math.max(0, events.length - count))
+  return traceBuffer.snapshot(count)
 } // end function getLatestTraceEvents
 
 export function getCriticalEventsOnly(): TraceEvent[] {

@@ -5,13 +5,7 @@ description: "Inspect a Mech Audio Game task before making any edits"
 
 Inspect the requested task without editing files.
 
-Read:
-
-- `SESSION_NOTES.md`
-- `AI_CONTEXT.md`
-- `docs/CURRENT_STATE.md`
-- The relevant item in `docs/ROADMAP.md`
-- The likely source files
+Read `AGENTS.md` for operating rules and `SESSION_NOTES.md` for the current task. Use `npm run task:context -- <group>` and inspect relevant sections and source only. Preserve unrelated work.
 
 Return this structure:
 

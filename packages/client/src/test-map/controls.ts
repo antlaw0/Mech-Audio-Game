@@ -53,11 +53,11 @@ const CONTROL_BINDING_DEFINITIONS: readonly ControlBindingDefinition[] = [
   { id: 'moveBack', label: 'Move backward', description: 'Reverse movement.', section: 'Movement', defaultCode: 'KeyS' },
   { id: 'strafeLeft', label: 'Strafe left', description: 'Move left without turning.', section: 'Movement', defaultCode: 'KeyA' },
   { id: 'strafeRight', label: 'Strafe right', description: 'Move right without turning.', section: 'Movement', defaultCode: 'KeyD' },
-  { id: 'turnLeft', label: 'Turn left', description: 'Rotate the mech left.', section: 'Movement', defaultCode: 'Numpad4' },
-  { id: 'turnRight', label: 'Turn right', description: 'Rotate the mech right.', section: 'Movement', defaultCode: 'Numpad6' },
-  { id: 'lookUp', label: 'Look up', description: 'Pitch the camera upward.', section: 'Movement', defaultCode: 'Numpad8' },
-  { id: 'lookDown', label: 'Look down', description: 'Pitch the camera downward.', section: 'Movement', defaultCode: 'Numpad2' },
-  { id: 'recenterPitch', label: 'Recenter pitch', description: 'Quickly recenter pitch toward horizon.', section: 'Movement', defaultCode: 'Digit5' }, // end recenterPitch binding definition
+  { id: 'turnLeft', label: 'Turn left', description: 'Turn left or select the part to the left while locked.', section: 'Movement', defaultCode: 'Numpad4' },
+  { id: 'turnRight', label: 'Turn right', description: 'Turn right or select the part to the right while locked.', section: 'Movement', defaultCode: 'Numpad6' },
+  { id: 'lookUp', label: 'Look up', description: 'Look up or select the part above while locked.', section: 'Movement', defaultCode: 'Numpad8' },
+  { id: 'lookDown', label: 'Look down', description: 'Look down or select the part below while locked.', section: 'Movement', defaultCode: 'Numpad2' },
+  { id: 'recenterPitch', label: 'Recenter pitch', description: 'Recenter pitch or return to general targeting while locked.', section: 'Movement', defaultCode: 'Digit5' }, // end recenterPitch binding definition
   { id: 'toggleTargetLock', label: 'Toggle target lock', description: 'Acquire or release a target for automatic orientation.', section: 'Combat', defaultCode: 'Numpad5' }, // end toggle target lock definition
   { id: 'jump', label: 'Jump', description: 'Leap toward flight altitude, then fall back to support.', section: 'Movement', defaultCode: 'Space' },
   { id: 'fire', label: 'Fire weapon', description: 'Fire the active weapon.', section: 'Combat', defaultCode: 'Numpad0' },

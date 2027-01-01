@@ -30,7 +30,6 @@ export function createInputState(): InputState {
     lookUp: false,
     lookDown: false,
     jumpPending: false,
-    subsystemSelectModifier: false,
     pitchResetPending: false,
     targetLockTogglePending: false,
     fireHeld: false,

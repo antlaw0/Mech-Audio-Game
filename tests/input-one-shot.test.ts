@@ -1,3 +1,4 @@
+import { setControlBinding } /* remapping */ from '../packages/client/src/test-map/controls.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { consumeUpdateFrameInput } from '../packages/client/src/test-map/frame-input.js'
@@ -142,4 +143,103 @@ test('flight toggle survives key release and editable fields protect gameplay in
     dom.restore()
   } // end try restoring fake DOM
 } // end test flight release and editable focus protection
+)
+
+test('keypad lock and weapon taps survive release and ignore repeats and typing', async () => {
+  const dom = installFakeDom()
+  try {
+    const input = bindTestInput(dom.document).input
+    const slots = [
+      ['Numpad1', 'LeftHand'], ['Numpad3', 'RightHand'],
+      ['Numpad7', 'ShoulderLeft'], ['Numpad9', 'ShoulderRight'],
+      ['Numpad5', null]
+    ] as const
+    for (const [code, slot] of slots) {
+      dom.document.activeElement = new FakeInputElement()
+      await dom.document.dispatchKeyboard('keydown', code)
+      await dom.document.dispatchKeyboard('keyup', code)
+      assert.equal(input.selectedWeaponSlot, null)
+      assert.equal(input.targetLockTogglePending, false)
+      dom.document.activeElement = null
+      await dom.document.dispatchKeyboard('keydown', code)
+      await dom.document.dispatchKeyboard('keyup', code)
+      assert.equal(input.selectedWeaponSlot, slot, code)
+      assert.equal(input.targetLockTogglePending, code === 'Numpad5', code)
+      assert.equal(input.pitchResetPending, false)
+      input.selectedWeaponSlot = null
+      input.targetLockTogglePending = false
+      await dom.document.dispatchKeyboard('keydown', code, true)
+      assert.equal(input.selectedWeaponSlot, null)
+      assert.equal(input.targetLockTogglePending, false)
+    } // end for each keypad action
+  } /* end keypad checks */ finally {
+    dom.restore()
+  } // end DOM cleanup
+} // end keypad regression
+)
+
+test('reload queues synchronously before audio initialization and ignores repeat', async () => {
+  const dom = installFakeDom()
+  try {
+    const input = bindTestInput(dom.document).input
+    const press = dom.document.dispatchKeyboard('keydown', 'Tab')
+    assert.equal(input.reloadPending, true)
+    await press
+    input.reloadPending = false
+    await dom.document.dispatchKeyboard('keydown', 'Tab', true)
+    assert.equal(input.reloadPending, false)
+  } /* end reload assertions */ finally {
+    dom.restore()
+  } // end DOM cleanup
+} // end reload input regression
+)
+
+test('locked aim taps are ordered, rebindable and isolated from manual rotation and fire', async () => {
+  const dom = installFakeDom()
+  const input = createInputState()
+  const commands: string[] = []
+  let locked = true
+  let blocked = false
+  try {
+    const audio = { ensureAudio: async () => undefined } /* test audio */ as AudioController
+    bindInput(input, audio, () => blocked, () => false, command => {
+      if (locked) commands.push(command)
+      return locked
+    }) // end lock handler
+    const key = dom.document.dispatchKeyboard.bind(dom.document)
+    for (const code of ['Numpad4', 'Numpad8', 'Numpad6', 'Numpad2', 'Digit5']) {
+      await key('keydown', code)
+      await key('keydown', code, true)
+      assert.ok(!input.turnLeft && !input.turnRight && !input.lookUp && !input.lookDown && !input.pitchResetPending)
+      await key('keyup', code)
+    } // end quick taps
+    blocked = true
+    await key('keydown', 'Numpad4')
+    blocked = false
+    dom.document.activeElement = new FakeInputElement()
+    await key('keydown', 'Numpad8')
+    dom.document.activeElement = null
+    setControlBinding('lookUp', 'KeyY')
+    await key('keydown', 'Numpad0')
+    await key('keydown', 'KeyY')
+    assert.equal(input.fireHeld, true)
+    assert.deepEqual(commands, ['left', 'up', 'right', 'down', 'general', 'up'])
+    locked = false
+    await key('keydown', 'KeyY', true)
+    assert.equal(input.lookUp, false)
+    await key('keyup', 'KeyY')
+    await key('keydown', 'KeyY')
+    assert.equal(input.lookUp, true)
+    await key('keydown', 'Numpad2')
+    assert.equal(input.pitchResetPending, true)
+    dom.document.activeElement = null
+    await key('keydown', 'Numpad4')
+    dom.document.activeElement = new FakeInputElement()
+    await key('keyup', 'Numpad4')
+    assert.equal(input.turnLeft, false)
+  } /* end keyboard simulation */ finally {
+    setControlBinding('lookUp', 'Numpad8')
+    dom.restore()
+  } // end restore
+} // end locked input regression
 )

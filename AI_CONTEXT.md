@@ -2,7 +2,7 @@
 
 Last reviewed: 2026-08-27
 Primary repository: `https://github.com/antlaw0/Mech-Audio-Game`  
-Active development branch: `dev`
+Integration branch: `dev`
 
 This document provides stable repository-wide context for AI assistants and human contributors. It describes the current architecture, authoritative data ownership, development rules, and near-term product direction.
 
@@ -14,21 +14,11 @@ It is not a task tracker, an implementation diary, or a substitute for inspectin
 
 ## Accepted targeting design (2026-12-30)
 
-Read [Targeting System](docs/TARGETING_SYSTEM.md) before targeting work. It is the design authority for the future integrated Manual Control / Target Lock system and Dynamic Pilot-Machine Cooperation. Existing descriptions of lock stages and related gameplay in this file are legacy implementation context, not requirements to retain after redesign. The new system is not yet implemented or locally verified; retain current architecture ownership and baseline procedures. The roadmap identifies its implementation sequence.
+Read relevant sections of [Targeting System](docs/TARGETING_SYSTEM.md) before targeting work. It is the design authority for the future integrated Manual Control / Target Lock system and Dynamic Pilot-Machine Cooperation. Existing descriptions of lock stages and related gameplay in this file are legacy implementation context, not requirements to retain after redesign. Consult the current handoff and working tree for implementation and verification status. The roadmap identifies its implementation sequence.
 
 ## 1. Authority Order
 
-Use the following authority order when sources disagree:
-
-1. The user's explicit instruction in the current conversation or task.
-2. `SESSION_NOTES.md`, for the current task only.
-3. `AGENTS.md`, for repository operating rules.
-4. `docs/TARGETING_SYSTEM.md`, for accepted future targeting behavior.
-5. `AI_CONTEXT.md`, for stable architecture and development rules.
-6. `docs/CURRENT_STATE.md`, for recently audited implementation status.
-7. `docs/ROADMAP.md`, for current priorities and sequencing.
-8. Current source code and authored data, as implementation truth.
-9. Archived documents, old roadmaps, and historical specifications.
+Follow the authority order in [AGENTS.md](AGENTS.md).
 
 Important rules:
 
@@ -650,7 +640,7 @@ For every non-trivial task, AI must perform these steps.
 1. Restate the concrete outcome.
 2. Inspect `SESSION_NOTES.md`.
 3. Inspect the relevant section of `AI_CONTEXT.md`.
-4. Inspect `docs/CURRENT_STATE.md` and the matching roadmap item.
+4. Consult relevant status and roadmap sections when needed.
 5. Identify the authoritative source of truth.
 6. Identify the smallest set of files likely to change.
 7. Search for existing helpers before creating new ones.
@@ -694,27 +684,7 @@ Report:
 
 ## 14. Verification
 
-Current baseline commands:
-
-```text
-npm run typecheck
-npm run build
-```
-
-Current full local playtest command:
-
-```text
-npm run dev:playtest
-```
-
-Until `npm run verify` is implemented, both type checking and build are required for code changes.
-
-When `npm run verify` exists, it should become the standard automated gate and include:
-
-- Type checking
-- Workspace build
-- Data validation
-- Focused automated tests
+Follow [AGENTS.md](AGENTS.md) for current verification gates and use run.bat for local playtests.
 
 Do not claim a feature works because TypeScript compiled. Separate these states:
 

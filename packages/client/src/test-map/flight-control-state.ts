@@ -1,4 +1,4 @@
-import type { Player } from './types.js'
+import type { Player, InputState } /* movement */ from './types.js'
 import type { UpdateState } from './update.js'
 
 export function applyFlightEligibilityLoss(player: Player, state: UpdateState): boolean {
@@ -17,3 +17,17 @@ export function applyFlightEligibilityLoss(player: Player, state: UpdateState): 
   state.jumpApexHangRemainingSeconds = 0
   return true
 } // end function applyFlightEligibilityLoss
+
+// Called after the runtime confirms starvation. Preserve the ordering of audio requests.
+export function applyEmptyEnergyShutdown(player: Player, input: InputState, stopBoost: () => void, descend: () => void): void {
+  input.flightTogglePending = false
+  input.boostTogglePending = false
+  if (player.isBoosting) {
+    player.isBoosting = false
+    stopBoost()
+  } // boost
+  if (player.isFlying && player.flightState !== 'descending' && player.flightState !== 'grounded') {
+    player.flightState = 'descending'
+    descend()
+  } // powered flight
+} // applyEmptyEnergyShutdown

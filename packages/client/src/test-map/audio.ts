@@ -1,3 +1,8 @@
+import { pruneEnemyAudio } /* emitter lifetime */ from './enemy-audio-roster.js'
+import { reportTiming } /* local diagnostics */ from './playtest-timing.js'
+import { prepareReload } /* parallel loading */ from './weapon-timing.js'
+import { createLoopSchedule, scheduleReloadClips } /* audio clock */ from './weapon-playback.js'
+import { trace } /* playback recovery */ from '../../../shared/dist/trace.js'
 import * as Tone from 'tone'
 import { AUDIO_CONFIG, AUDIO_NAVIGATION_CONFIG } from './audio-config.js'
 import {
@@ -783,6 +788,11 @@ function createFallbackEnemyProfile(
 } // end function createFallbackEnemyProfile
 
 export function createAudioController(): AudioController {
+  // Use native Web Audio connections for this game's large spatial graph.
+  // The compatibility graph traverses connected nodes on impact start and cleanup.
+  if (typeof AudioContext !== 'undefined' && !(Tone.getContext().rawContext instanceof AudioContext)) {
+    Tone.setContext(new AudioContext(), true)
+  } // end native context selection
   let audioStarted = false
   let audioPaused = false
   let servoPlaying = false
@@ -1418,13 +1428,31 @@ export function createAudioController(): AudioController {
   const playerFireSoundFastestIntervalMs = new Map<string, number>()
   const minigunLoopGain = new Tone.Gain(0.001).toDestination()
   const minigunSpinUpPlayer = new Tone.Player(minigunSpinUpPath).connect(minigunLoopGain)
-  const minigunLoopPlayer = new Tone.Player(minigunLoopPath).connect(minigunLoopGain)
+  const minigunLoopBuffer = new Tone.ToneAudioBuffer(minigunLoopPath)
+  let sustainVoice: AudioBufferSourceNode | null = null
+  let sustainStart = Infinity
+  const startSustain = (at: number): void => {
+    const buffer = minigunLoopBuffer.get()
+    if (!buffer) throw Error('Missing minigun sustain buffer')
+    // Own the scheduled source directly so release can cancel it before its first sample.
+    const source = rawContext.createBufferSource()
+    source.buffer = buffer
+    source.loop = true
+    source.connect(minigunLoopGain.input)
+    source.onended = () => {
+      source.disconnect()
+      if (sustainVoice === source) sustainVoice = null
+    } // ignore stale releases after another trigger
+    source.start(at)
+    sustainStart = at
+    sustainVoice = source
+  } // startSustain
   const minigunSpinDownPlayer = new Tone.Player(minigunSpinDownPath).connect(minigunLoopGain)
-  minigunLoopPlayer.loop = true
+  let minigunStartPending = false
   let minigunLoaded = false
   let minigunLoadPromise: Promise<void> | null = null
-  let minigunLoopMode: 'idle' | 'spooling' | 'sustain' = 'idle'
-  let minigunStartLoopTimeoutId: number | null = null
+  const loopSchedule = createLoopSchedule()
+  let lastMinigunGain = 0.001
   const reloadServoLoopFallbackPath = 'assets/sounds/servomotor.ogg'
   const reloadServoPlayerCache = new Map<string, Tone.Player>()
   const reloadServoGain = new Tone.Gain(0.001).toDestination()
@@ -1582,7 +1610,7 @@ export function createAudioController(): AudioController {
       return cachedPlayer
     } // end if sound player already exists
 
-    const dynamicPlayer = new Tone.Player(soundPath).toDestination()
+    const dynamicPlayer = new Tone.Player().toDestination()
     playerFireSoundCache.set(soundPath, dynamicPlayer)
     try {
       await dynamicPlayer.load(soundPath)
@@ -1607,7 +1635,7 @@ export function createAudioController(): AudioController {
       return cachedPlayer
     } // end if servo player already cached
 
-    const player = new Tone.Player(soundPath).connect(reloadServoLowpass)
+    const player = new Tone.Player().connect(reloadServoLowpass)
     player.loop = true
     reloadServoPlayerCache.set(soundPath, player)
     try {
@@ -3169,7 +3197,8 @@ export function createAudioController(): AudioController {
     player: PlayerAudioState,
     enemies: EnemyAudioState[],
     collisionWorld: WorldCollisionWorld,
-    sprites: SpriteObject[]
+    sprites: SpriteObject[],
+    updateSlice: EnemyAudioState[] = enemies
   ): void => {
     updateZoneAmbienceMix(player, dt)
     applyHtmlAudioVolumes()
@@ -3265,9 +3294,7 @@ export function createAudioController(): AudioController {
 
     applySuppressionOcclusion()
 
-    const liveEnemyIds = new Set<string>()
-    for (const enemy of enemies) {
-      liveEnemyIds.add(enemy.id)
+    for (const enemy of updateSlice) {
       const runtime = getOrCreateEnemyRuntime(enemy.id, enemy.type, {
         positionalLoopSound: enemy.positionalLoopSound,
         loopSoundMaxDistance: enemy.loopSoundMaxDistance,
@@ -3287,12 +3314,7 @@ export function createAudioController(): AudioController {
       )
     } // end for each enemy
 
-    for (const [enemyId, runtime] of enemyRuntimes.entries()) {
-      if (!liveEnemyIds.has(enemyId)) {
-        runtime.dispose()
-        enemyRuntimes.delete(enemyId)
-      } // end if runtime not active this frame
-    } // end for each runtime
+    pruneEnemyAudio(enemyRuntimes, enemies)
 
     if (player.isFlying || !hasNearbySonarContact) {
       silenceWallProximityCue()
@@ -3533,6 +3555,8 @@ export function createAudioController(): AudioController {
       return
     } // end if reload timeline is empty
 
+    const preparationStart = performance.now()
+    const prepared = await prepareReload(definition.timeline, definition.servoLoopSoundPath, getOrCreateWeaponSoundPlayer, getOrCreateReloadServoPlayer)
     const clipEvents: Array<{ player: Tone.Player; startMs: number }> = []
     let cursorMs = 0
     for (const segment of definition.timeline) {
@@ -3544,7 +3568,7 @@ export function createAudioController(): AudioController {
       // Use the exact decoded clip whose duration controls this reload.
       // Sending it through fireGunshot would lazy-load another voice pool,
       // potentially playing the clip after its scheduled timeline position.
-      const clipPlayer = await getOrCreateWeaponSoundPlayer(segment.soundPath)
+      const clipPlayer = prepared.clips.get(segment.soundPath)
       const durationMs = clipPlayer?.buffer.loaded
         ? Math.max(0, clipPlayer.buffer.duration * 1000)
         : 0
@@ -3559,7 +3583,7 @@ export function createAudioController(): AudioController {
       return
     } // end if timeline has no audible duration
 
-    let servoPlayer = await getOrCreateReloadServoPlayer(definition.servoLoopSoundPath)
+    let servoPlayer = prepared.servo
     if (!servoPlayer) {
       servoPlayer = await getOrCreateReloadServoPlayer(reloadServoLoopFallbackPath)
     } // end if requested servo bed could not be loaded
@@ -3568,6 +3592,7 @@ export function createAudioController(): AudioController {
     const servoBaseGain = Math.max(0.001, AUDIO_CONFIG.player.servoVolume * masterVolume * servoVolume)
     reloadServoGain.gain.value = servoBaseGain
 
+    const sequenceStart = Tone.now()
     if (servoPlayer) {
       try {
         if (servoPlayer.state === 'started') {
@@ -3577,18 +3602,17 @@ export function createAudioController(): AudioController {
         // Ignore player stop races caused by overlapping user actions.
       }
       servoPlayer.loop = true
-      servoPlayer.start()
+      servoPlayer.start(sequenceStart)
+      servoPlayer.stop(sequenceStart + totalDurationMs / 1000)
     } // end if reload servo player exists
 
     const scheduledTimers: number[] = []
-    for (const clipEvent of clipEvents) {
-      const timerId = window.setTimeout(() => {
-        if (audioStarted && !audioPaused && isAudioContextRunning()) {
-          retriggerLoadedPlayer(clipEvent.player)
-        } // end if reload audio can be played
-      }, Math.max(0, clipEvent.startMs))
-      scheduledTimers.push(timerId)
-    } // end for each reload clip event
+    const playbackStart = performance.now()
+    // Schedule the entire mechanical sequence against the servo's clock. Browser
+    // timers can otherwise shift individual clips when movement stalls a frame.
+    if (audioStarted && !audioPaused && isAudioContextRunning()) {
+      scheduleReloadClips(sequenceStart, clipEvents)
+    } // live playback
 
     for (const effect of definition.servoEffects) {
       const effectStartMs = Math.max(0, effect.startMs)
@@ -3606,6 +3630,7 @@ export function createAudioController(): AudioController {
     } // end for each servo effect
 
     await waitForMs(totalDurationMs)
+    reportTiming('prepareMs=' + Math.round(playbackStart - preparationStart) + ' plannedMs=' + Math.round(totalDurationMs) + ' elapsedMs=' + Math.round(performance.now() - playbackStart))
 
     for (const timerId of scheduledTimers) {
       window.clearTimeout(timerId)
@@ -3657,65 +3682,33 @@ export function createAudioController(): AudioController {
 
     const cachedPool = playerFireSoundVoicePools.get(soundPath)
     if (cachedPool) {
-      if (cachedPool.length < desiredPoolSize && !playerFireSoundPendingLoads.has(soundPath)) {
-        const voicesToAdd = desiredPoolSize - cachedPool.length
-        const additionalVoices = Array.from({ length: voicesToAdd }, () => new Tone.Player(soundPath).toDestination())
-        cachedPool.push(...additionalVoices)
-        playerFireSoundPendingLoads.add(soundPath)
-
-        void Promise.all(additionalVoices.map((voice) => voice.load(soundPath)))
-          .catch((error) => {
-            audioDebugWarn('Failed to grow player fire sound voice pool.', { soundPath, error })
-            for (const voice of additionalVoices) {
-              const index = cachedPool.indexOf(voice)
-              if (index >= 0) {
-                cachedPool.splice(index, 1)
-              }
-              voice.dispose()
-            } // end for each failed voice while expanding pool
-            const clampedCursor = Math.min(playerFireSoundVoiceCursors.get(soundPath) ?? 0, Math.max(0, cachedPool.length - 1))
-            playerFireSoundVoiceCursors.set(soundPath, clampedCursor)
-          })
-          .finally(() => {
-            playerFireSoundPendingLoads.delete(soundPath)
-          })
-      } // end if pool should expand for rapid cadence
-
-      const currentCursor = playerFireSoundVoiceCursors.get(soundPath) ?? 0
-      const nextCursor = playFromVoicePool(cachedPool, currentCursor, true)
-      playerFireSoundVoiceCursors.set(soundPath, nextCursor)
+      // Each voice owns its playback state, but all voices use the same PCM.
+      const buffer = cachedPool[0]!.buffer
+      while (cachedPool.length < desiredPoolSize) {
+        cachedPool.push(new Tone.Player(buffer).toDestination())
+      } // expand without fetching or decoding
+      const cursor = playerFireSoundVoiceCursors.get(soundPath) ?? 0
+      playerFireSoundVoiceCursors.set(soundPath, playFromVoicePool(cachedPool, cursor, true))
       return
-    } // end if cached fire sound voice pool exists
+    } // warm pool
 
-    if (playerFireSoundPendingLoads.has(soundPath)) {
-      return
-    } // end if this sound path is still loading
-
+    if (playerFireSoundPendingLoads.has(soundPath)) return
     playerFireSoundPendingLoads.add(soundPath)
-    const poolSize = desiredPoolSize
-    const voicePool = Array.from({ length: poolSize }, () => new Tone.Player(soundPath).toDestination())
-    playerFireSoundVoicePools.set(soundPath, voicePool)
-    playerFireSoundVoiceCursors.set(soundPath, 0)
-
-    void Promise.all(voicePool.map((voice) => voice.load(soundPath)))
-      .then(() => {
-        const currentCursor = playerFireSoundVoiceCursors.get(soundPath) ?? 0
-        const nextCursor = playFromVoicePool(voicePool, currentCursor, true)
-        playerFireSoundVoiceCursors.set(soundPath, nextCursor)
-      })
-      .catch((error) => {
-        audioDebugWarn('Failed to load player fire sound voice pool, falling back to default.', { soundPath, error })
-        playerFireSoundVoicePools.delete(soundPath)
-        playerFireSoundVoiceCursors.delete(soundPath)
-        for (const voice of voicePool) {
-          voice.dispose()
-        } // end for each failed pooled voice
-        retriggerLoadedPlayer(playerFireSound)
-      })
-      .finally(() => {
-        playerFireSoundPendingLoads.delete(soundPath)
-      })
-
+    void getOrCreateWeaponSoundPlayer(soundPath).then((sample) => {
+      if (!sample?.loaded) {
+        if (!audioPaused && isAudioContextRunning()) retriggerLoadedPlayer(playerFireSound)
+        return
+      } // unavailable clip
+      const pool = Array.from({ length: desiredPoolSize } /* independent voices */, () => new Tone.Player(sample.buffer).toDestination())
+      playerFireSoundVoicePools.set(soundPath, pool)
+      if (!audioPaused && isAudioContextRunning()) {
+        playerFireSoundVoiceCursors.set(soundPath, playFromVoicePool(pool, 0, true))
+      } // still playing
+    } /* start first shot */).catch((error) => {
+      audioDebugWarn('Failed to prepare weapon voice pool.', { soundPath, error } /* cause */)
+    } /* preparation failed */).finally(() => {
+      playerFireSoundPendingLoads.delete(soundPath)
+    } /* release pending flag */)
   } // end function fireGunshot
 
   const playMeleeHitSoundAfterSwing = (hitSoundPath: string, meleeContactTimeMs: number): void => {
@@ -3738,11 +3731,14 @@ export function createAudioController(): AudioController {
 
   const updateMinigunLoopGain = (): void => {
     const targetGain = clamp(masterVolume * objectsVolume * 0.7, 0, 1.3)
+    if (targetGain === lastMinigunGain) return
+    lastMinigunGain = targetGain
     minigunLoopGain.gain.rampTo(targetGain, 0.03)
   } // end function updateMinigunLoopGain
 
   const ensureMinigunLoaded = (): Promise<void> => {
-    if (minigunLoaded) {
+    if (minigunLoaded || (minigunSpinUpPlayer.loaded && minigunLoopBuffer.loaded && minigunSpinDownPlayer.loaded)) {
+      minigunLoaded = true
       return Promise.resolve()
     }
     if (minigunLoadPromise) {
@@ -3751,7 +3747,7 @@ export function createAudioController(): AudioController {
 
     minigunLoadPromise = Promise.all([
       minigunSpinUpPlayer.load(minigunSpinUpPath),
-      minigunLoopPlayer.load(minigunLoopPath),
+      minigunLoopBuffer.load(minigunLoopPath),
       minigunSpinDownPlayer.load(minigunSpinDownPath)
     ])
       .then(() => {
@@ -3768,32 +3764,18 @@ export function createAudioController(): AudioController {
   } // end function ensureMinigunLoaded
 
   const stopMinigunLoopInternal = (playSpinDown: boolean): void => {
-    const hadActiveMinigunAudio = minigunLoopMode !== 'idle'
-      || minigunSpinUpPlayer.state === 'started'
-      || minigunLoopPlayer.state === 'started'
+    minigunStartPending = false
+    if (!loopSchedule.cancel()) return
+    const voice = sustainVoice
+    sustainVoice = null
+    sustainStart = Infinity
+    if (voice) {
+      voice.stop()
+      voice.disconnect()
+    } // cancel both pending and audible loops
+    minigunSpinUpPlayer.stop()
 
-    if (minigunStartLoopTimeoutId !== null) {
-      window.clearTimeout(minigunStartLoopTimeoutId)
-      minigunStartLoopTimeoutId = null
-    }
-
-    try {
-      if (minigunLoopPlayer.state === 'started') {
-        minigunLoopPlayer.stop()
-      }
-    } catch {
-      // Ignore stop races on browser audio threads.
-    }
-
-    try {
-      if (minigunSpinUpPlayer.state === 'started') {
-        minigunSpinUpPlayer.stop()
-      }
-    } catch {
-      // Ignore stop races on browser audio threads.
-    }
-
-    if (playSpinDown && hadActiveMinigunAudio && minigunLoaded && !audioPaused && isAudioContextRunning()) {
+    if (playSpinDown && minigunLoaded && !audioPaused && isAudioContextRunning()) {
       try {
         if (minigunSpinDownPlayer.state === 'started') {
           minigunSpinDownPlayer.stop()
@@ -3804,7 +3786,7 @@ export function createAudioController(): AudioController {
       minigunSpinDownPlayer.start()
     }
 
-    minigunLoopMode = 'idle'
+    lastMinigunGain = 0.001
     minigunLoopGain.gain.rampTo(0.001, 0.1)
   } // end function stopMinigunLoopInternal
 
@@ -3813,65 +3795,41 @@ export function createAudioController(): AudioController {
       return
     } // end if minigun loop cannot start
 
-    updateMinigunLoopGain()
-    if (minigunLoopMode === 'sustain' || minigunLoopMode === 'spooling') {
+    if (loopSchedule.scheduled) {
+      updateMinigunLoopGain()
+      const now = Tone.now()
+      if (loopSchedule.recover(now, sustainVoice !== null)) {
+        // A dropped source must not restart the mechanical preparation or spend ammo.
+        try {
+          startSustain(now)
+          trace.emit({ domain:'weapons', level:'decision', event:'loop-restart', payload:{ reason:'stopped during sustain' } /* cause */ } /* recovery */)
+        } catch { // bounded retry while held
+          trace.emit({ domain:'weapons', level:'critical', event:'loop-restart', payload:{ reason:'audio start failed' } /* cause */ } /* failure */)
+        } // recovery
+      } // lost loop
       return
-    }
+    } // held trigger
 
+    if (minigunStartPending) return
+    minigunStartPending = true
     void ensureMinigunLoaded().then(() => {
+      if (!minigunStartPending) return
+      minigunStartPending = false
+      if (!minigunLoaded) return
       if (audioPaused || !isAudioContextRunning()) {
         return
       }
 
       updateMinigunLoopGain()
-      if (minigunLoopMode === 'sustain' || minigunLoopMode === 'spooling') {
-        return
-      }
-
-      if (minigunStartLoopTimeoutId !== null) {
-        window.clearTimeout(minigunStartLoopTimeoutId)
-        minigunStartLoopTimeoutId = null
-      }
-
-      try {
-        if (minigunSpinDownPlayer.state === 'started') {
-          minigunSpinDownPlayer.stop()
-        }
-      } catch {
-        // Ignore stop races on browser audio threads.
-      }
-
-      try {
-        if (minigunSpinUpPlayer.state === 'started') {
-          minigunSpinUpPlayer.stop()
-        }
-      } catch {
-        // Ignore stop races on browser audio threads.
-      }
-      minigunSpinUpPlayer.start()
-      minigunLoopMode = 'spooling'
-
-      const spinUpDurationMs = Math.max(40, Math.round((minigunSpinUpPlayer.buffer?.duration ?? 0.18) * 1000))
-      minigunStartLoopTimeoutId = window.setTimeout(() => {
-        minigunStartLoopTimeoutId = null
-        if (audioPaused || !isAudioContextRunning()) {
-          return
-        }
-        if (minigunLoopMode !== 'spooling') {
-          return
-        }
-
-        try {
-          if (minigunLoopPlayer.state === 'started') {
-            minigunLoopPlayer.stop()
-          }
-        } catch {
-          // Ignore stop races on browser audio threads.
-        }
-        minigunLoopPlayer.start()
-        minigunLoopMode = 'sustain'
-      }, spinUpDurationMs)
-    })
+      if (loopSchedule.scheduled) return
+      const start = Tone.now()
+      minigunSpinDownPlayer.stop(start)
+      minigunSpinUpPlayer.start(start)
+      startSustain(loopSchedule.arm(start, minigunSpinUpPlayer.buffer.duration))
+    } /* schedule both sources together */).catch((error) => {
+      stopMinigunLoopInternal(false)
+      audioDebugWarn('Minigun playback failed.', { error } /* playback error */)
+    } /* allow the next trigger to retry */)
   } // end function startMinigunFiringLoop
 
   const stopMinigunFiringLoop = (): void => {
@@ -3879,7 +3837,7 @@ export function createAudioController(): AudioController {
   } // end function stopMinigunFiringLoop
 
   const isMinigunLoopActive = (): boolean => {
-    return minigunLoopMode === 'sustain' && minigunLoopPlayer.state === 'started'
+    return sustainVoice !== null && rawContext.currentTime >= sustainStart
   } // end function isMinigunLoopActive
 
   const playProjectileNearMiss = (
@@ -5101,7 +5059,7 @@ export function createAudioController(): AudioController {
     prewarmRequested = true
 
     for (const path of ENEMY_AUDIO_PREWARM_PATHS) {
-      const tempPlayer = new Tone.Player(path)
+      const tempPlayer = new Tone.Player()
       void tempPlayer
         .load(path)
         .catch((error) => {
@@ -5194,7 +5152,7 @@ export function createAudioController(): AudioController {
     getAudioDiagnostics: () => ({
       activeEnemyRuntimes: enemyRuntimes.size,
       occlusionEmitters: audioOcclusionSystem.getAllDiagnostics().length,
-      minigunLoopNodes: (minigunLoopMode === 'sustain' ? 1 : 0)
+      minigunLoopNodes: (isMinigunLoopActive() ? 1 : 0)
         + (minigunSpinUpPlayer.state === 'started' ? 1 : 0)
         + (minigunSpinDownPlayer.state === 'started' ? 1 : 0),
       activeSuppressionRegions: suppressionRegions.length,

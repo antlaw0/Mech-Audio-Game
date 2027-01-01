@@ -2,6 +2,10 @@
 
 These instructions apply to the entire repository.
 
+## Session startup
+
+Read this file and [SESSION_NOTES.md](SESSION_NOTES.md). Run `npm run task:status` to check freshness. Use `npm run task:context -- targeting` or another group in [PROJECT_INDEX.md](docs/PROJECT_INDEX.md). Read only relevant sections below the handoff in the authority list. Check actual source and local changes before editing, including untracked files. Search named symbols first. Exclude media, generated output, inventory snapshots, archives, captures and backups unless relevant.
+
 ## Authority order
 
 1. The user's current explicit instructions.
@@ -26,10 +30,10 @@ Report conflicts instead of silently choosing an outdated document over current 
 
 ## Targeting redesign and local implementation
 
-- Before targeting work, read `docs/TARGETING_SYSTEM.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/FILE_OWNERSHIP.md`, and current source. Distinguish accepted future behavior from verified current behavior and proposals.
+- Before targeting work, read relevant sections of `docs/TARGETING_SYSTEM.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/FILE_OWNERSHIP.md`, and current source. Distinguish accepted future behavior from verified current behavior and proposals.
 - The accepted direction is one integrated Manual Control / Target Lock system, not three independently maintained playtest variants. Preserve the old implementation through Git.
 - The lock delegates orientation, not locomotion or normal firing. Directional aim bindings become subsystem navigation while locked; continuous weapon firing solutions replace player-managed tiers. Automation must obey physical constraints and audio-first requirements.
-- The first local task is the baseline/source audit and phased plan (T0); reconcile branch differences without overwriting work. Obtain Anthony's approval for material unresolved design rules and the implementation plan before major gameplay edits.
+- T0 evidence is in `docs/TARGETING_T0_AUDIT.md`. Check the handoff for current approvals. Obtain Anthony’s approval for unresolved design rules and new phases.
 - Historical stage-based instructions in the existing backlog or baseline documents describe legacy behavior, not requirements for the redesigned system. Update evidence-backed status only after verification.
 
 ## Authoritative data and calculations
@@ -55,6 +59,7 @@ Report conflicts instead of silently choosing an outdated document over current 
 
 - Critical gameplay information must remain available through audio, speech, semantic HTML, and keyboard interaction.
 - Do not require color, pointer use, visual meters, or visual inspection as the only interaction or test method.
+- Avoid positive tabindex, announcement floods and ambiguous audio cues. Keep all actions keyboard operable.
 - Preserve editable-control focus protection and predictable focus restoration.
 - Every closing brace in new or modified TypeScript or JavaScript must have a trailing comment explaining what it closes.
 - Test and diagnostic output must be understandable as plain text with NVDA.
@@ -76,9 +81,9 @@ Do not make successive speculative edits across unrelated files.
 
 ## Required verification
 
-- During implementation: `npm run verify:quick`.
+- Iterate with `npm run test:focus -- <group-or-file>` or `npm run verify:changed`. During implementation: `npm run verify:quick`.
 - Before commit or completion: `npm run verify`.
-- For audio, browser, keyboard, NVDA, focus, and gameplay behavior, perform and record the relevant manual checks from `SESSION_NOTES.md`.
+- For audio, browser, keyboard, NVDA, focus, and gameplay behavior, perform and record the relevant manual checks linked from `SESSION_NOTES.md`.
 - Automated success must never be reported as manual gameplay or accessibility verification.
 
 ## Completion report
@@ -90,3 +95,11 @@ State:
 - Manual checks completed.
 - Manual checks Anthony still needs to perform.
 - Known risks, failures, or deferred work.
+
+## Permanent Windows development and playtesting rules
+
+- Develop and debug directly in Anthony's local Windows repository. Preserve existing local work, including uncommitted changes and local commits.
+- Run automated verification before handing off for playtesting. Report failures and distinguish automated results from manual checks.
+- Use run.bat from the repository root for manual playtesting. Notify Anthony when the build is ready and wait for his feedback.
+- Address and retest Anthony's playtest feedback before advancing to another implementation phase.
+- Never push to GitHub without Anthony's explicit approval for the push.

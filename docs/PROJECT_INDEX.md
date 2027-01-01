@@ -1,8 +1,48 @@
 # Mech Audio Game Project Index
 
-Last reviewed: 2026-08-27
+Behavior lookup updated 2026-12-31
 
 Use this index to locate the owner of a behavior before editing. Source remains the final authority for current implementation.
+
+## Behavior lookup
+
+Use `npm run task:context -- input` for a group. The scripts read rows beginning with @. Use root-relative paths, optional #symbol and space-separated test stems. Keep this table current when moving code. Check with `npm run docs:check`.
+
+| Group | Owners | Integration | Tests | Diagnostic area and manual checks |
+|---|---|---|---|---|
+| @targeting | packages/client/src/test-map/target-lock.ts#updateTargetLock packages/client/src/test-map/pilot-lock.ts#stepPilotLock packages/client/src/test-map/direct-aim.ts#resolveDirectAim packages/client/src/test-map/subsystem-navigation.ts#navigateSubsystem | packages/client/src/test-map/main.ts | pilot-lock direct-aim subsystem-navigation input-one-shot component-damage | Combat, verify lock speech and keypad navigation |
+| @weapons | packages/client/src/data/weapons/timing.ts#reloadProfiles packages/client/src/systems/weapons/reload.ts#resolveReloadDefinition packages/client/src/test-map/weapons.ts#PLAYER_WEAPON_DEFINITIONS packages/client/src/test-map/weapon-timing.ts#createMinigunSpool packages/client/src/test-map/component-damage.ts#traceBody packages/client/src/test-map/combat-ecs.ts | packages/client/src/test-map/main.ts | weapon-timing weapon-playback reload-profiles direct-aim component-damage resource-policy | Combat, listen for spin-up and reload |
+| @input | packages/client/src/test-map/input.ts#bindInput packages/client/src/test-map/controls.ts packages/client/src/test-map/frame-input.ts#consumeUpdateFrameInput | packages/client/src/test-map/main.ts | frame-input input-one-shot pilot-lock subsystem-navigation | Keyboard, editable focus and NVDA |
+| @movement | packages/client/src/test-map/flight-control-state.ts#applyFlightEligibilityLoss packages/client/src/test-map/resource-policy.ts packages/client/src/test-map/playtest-timing.ts packages/client/src/test-map/static-scenery.ts packages/client/src/test-map/enemy-audio-roster.ts | packages/client/src/test-map/update.ts | flight-control-state frame-input resource-policy chunk-coordinates frame-performance playtest-timing mech-weight | Movement, flight transitions and audio |
+| @inventory | packages/client/src/systems/inventory/inventoryManager.ts#createInventoryManager packages/client/src/systems/loot/lootGenerator.ts | packages/client/src/test-map/main.ts | inventory-manager loot-generator authored-data mech-weight | Inventory, keyboard transfer and focus restoration |
+| @parts | packages/client/src/systems/parts/statResolver.ts#getFinalPartStats packages/client/src/systems/weight/mechWeight.ts#getTotalMechWeight packages/client/src/data/parts/parts.json | packages/client/src/data/parts/catalog.ts | part-stat-resolver mech-weight parts-catalog-validation catalog-apply | Read-only validation and garage announcements |
+| @data | packages/client/src/data/items/definitions.ts packages/client/src/data/lootTables/definitions.ts | scripts/validate-data.mjs | authored-data parts-catalog-validation catalog-apply | Check catalog errors and spoken item names |
+| @scenarios | packages/client/src/test-map/debug-scenarios.ts#runScenario packages/client/src/test-map/diagnostic-report.ts#formatReport packages/shared/src/trace.ts | packages/client/src/test-map/main.ts | phase2 component-damage | Run scenario and diagnostics.export from developer console, verify file with NVDA |
+| @tooling | scripts/task-brief.mjs scripts/benchmark-local.mjs scripts/task-tools.mjs#selectTests scripts/task.mjs | scripts/run-tests.mjs | task-tools task-brief | Read plain-text output and verify exit codes |
+
+Run `npm run test:focus -- weapons` or pass exact test paths, including .test.mjs. TypeScript compilation still checks the test project. Only selected files execute. Changed verification uses staged, unstaged and untracked paths against HEAD. Uncertain changes fall back to verify:quick. Follow AGENTS.md for final gates.
+
+`npm run task:status` compares branch, HEAD, Git status and changed source/document text against the handoff snapshot. It excludes the handoff itself and does not verify ignored files, binary contents or manual evidence. Use `npm run task:handoff` for the complete file list and a draft. Both commands are read-only.
+
+### Weapon timing pilot
+
+Use `packages/client/src/data/weapons/timing.ts` for mechanical timings. Add a sequence by existing weapon ID. Use positive integer millisecond pauses, plain .ogg filenames from the reload directory, and finite pitch values. A clip's span advances the servo clock without trimming audio. Zero is allowed only on a single clip without pitch. A nonblank authored reloadSound still overrides the profile. Unmapped weapons use reload.ogg. Do not rewrite parts.json to enable a profile. Run `npm run test:focus -- weapons` for catalog IDs, assets, alignment, thresholds and defaults. Check actual sound and responsiveness with run.bat.
+
+### Reusable task briefs
+
+Run `npm run task:brief -- test weapons "Preserve every existing servo window"`. Replace test with inspect, implement, diagnose, verify, handoff or format. The output describes a proposal. Narrow the file list to the approved task, supply a concrete acceptance criterion, and review the diff before applying. Keep data ownership, design, audio, accessibility and approvals with the primary reviewer. Only supply relevant excerpts. Never send full worktrees, saves or raw logs. Use existing scripts directly for checks, lookup and handoffs.
+
+### Local model evidence
+
+Run `npm run bench:local -- "<trusted llama-server executable>" "<local GGUF>"` with an installed llama.cpp runtime supporting offline mode. An optional third argument selects a chat template. The benchmark starts a temporary CPU server on loopback, sends three synthetic cases and stops the process. It accepts one JSON fence, compares exact arrays, retries each failure once and exits nonzero for any failed case. It never applies output. Each model's token total includes prompts, completions and retries. Timing includes startup. Counts are local, not ChatGPT usage estimates.
+
+| Local test on 2026-12-31 | Exact passes | Retries | Tokens | Seconds |
+|---|---:|---:|---:|---:|
+| Qwen2.5 Coder 7B Instruct Q4_K_M, auto | 1/3 | 2 | 546 | 23.3 |
+| DeepSeek Coder 6.7B Instruct Q4_K_S, auto | 0/3 | 3 | 1256 | 80.4 |
+| Same DeepSeek with deepseek template | 0/3 | 3 | 738 | 71.7 |
+
+Qwen formatted two bindings correctly. It ignored the timer offset and changed a function body and closing comment during a type edit. DeepSeek returned whitespace or repeated tokens in this runtime. Treat that as a configuration failure. Keep automatic delegation off. For an optional local formatting trial, compare elapsed time including review and corrections with direct editing. Retain the workflow only after repeated net savings without factual changes. The fixtures cannot establish real feature savings.
 
 ## Repository entry points
 
@@ -101,6 +141,7 @@ Use this index to locate the owner of a behavior before editing. Source remains 
 
 | Path | Responsibility |
 |---|---|
+| `scripts/check-runtime.mjs` | Check the forced build emitted every workspace runtime module. |
 | `scripts/clean-generated.mjs` | Removes only known generated build and test output. |
 | `scripts/validate-data.mjs` | Read-only authored-data validation entry point. |
 | `scripts/lib/parts-catalog-validation.mjs` | Non-normalizing parts-catalog validator. |

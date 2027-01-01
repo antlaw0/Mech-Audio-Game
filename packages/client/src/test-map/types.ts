@@ -31,7 +31,6 @@ export interface InputState {
   lookUp: boolean
   lookDown: boolean
   jumpPending: boolean
-  subsystemSelectModifier: boolean
   pitchResetPending: boolean
   targetLockTogglePending: boolean
   fireHeld: boolean
@@ -445,7 +444,7 @@ export interface AudioController {
   playCardinalOrientationCue: (newFacing: number) => void
   setAimAssistEnabled: (enabled: boolean) => void
   isAimAssistEnabled: () => boolean
-  updateFrameAudio: (dt: number, player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[]) => void
+  updateFrameAudio: (dt: number, player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[], updateSlice?: EnemyAudioState[]) => void
   updateNavigationDestinationCue: (player: PlayerAudioState, destination: WorldPosition | null) => void
   triggerActiveSonar: (player: PlayerAudioState, enemies: EnemyAudioState[], collisionWorld: WorldCollisionWorld, sprites: SpriteObject[]) => void
   playEnemyThreatCue: (enemyId: string, enemyType?: string) => void

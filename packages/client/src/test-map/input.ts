@@ -1,3 +1,4 @@
+import type { AimCommand } /* component navigation */ from './subsystem-navigation.js'
 import type { AudioController, InputState } from './types.js'
 import { getControlBinding, type ControlActionId } from './controls.js'
 import { isEditableEventTarget, isTypingContextActive } from './keyboard-focus.js'
@@ -14,7 +15,8 @@ export function bindInput(
   input: InputState,
   audio: AudioController,
   isInputBlocked: () => boolean = () => false,
-  isFpsModeEnabled: () => boolean = () => false
+  isFpsModeEnabled: () => boolean = () => false,
+  handleLockedAim: (command: AimCommand) => boolean = () => false
 ): void {
   const keys: Record<string, boolean> = {}
   const shouldHandleDirectionalSnap = (event: KeyboardEvent): boolean => {
@@ -25,6 +27,12 @@ export function bindInput(
     void audio.ensureAudio()
   } // end function resumeAudioOnInteraction
 
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', () => {
+      for (const code of Object.keys(keys)) delete keys[code]
+      input.turnLeft = input.turnRight = input.lookUp = input.lookDown = false
+    }) // end held key cleanup
+  } // end browser focus handling
   document.addEventListener('pointerdown', resumeAudioOnInteraction)
   document.addEventListener('touchstart', resumeAudioOnInteraction, { passive: true })
 
@@ -98,6 +106,34 @@ export function bindInput(
       return
     } // end weapon selection input edge
 
+    // Tab must be consumed before the browser moves focus, even during audio startup.
+    if (matchesBoundControl(event, 'reload')) {
+      event.preventDefault()
+      if (!event.repeat) input.reloadPending = true
+      return
+    } // end reload input edge
+
+    const aim = matchesBoundControl(event, 'turnLeft') ? 'left'
+      : matchesBoundControl(event, 'turnRight') ? 'right'
+        : matchesBoundControl(event, 'lookUp') ? 'up'
+          : matchesBoundControl(event, 'lookDown') ? 'down'
+            : matchesBoundControl(event, 'recenterPitch') ? 'general' : null
+    if (aim !== null) {
+      event.preventDefault()
+      if (event.repeat || keys[event.code]) return
+      keys[event.code] = true
+      if (handleLockedAim(aim)) return
+      if (aim === 'left') input.turnLeft = true
+      if (aim === 'right') input.turnRight = true
+      if (aim === 'up') input.lookUp = true
+      if (aim === 'down') input.lookDown = true
+      if (aim === 'general' || (input.lookUp && input.lookDown)) {
+        input.lookUp = input.lookDown = false
+        input.pitchResetPending = true
+      } // end manual pitch reset
+      return
+    } // end synchronous aiming and navigation
+
     await audio.ensureAudio()
 
     if (shouldHandleDirectionalSnap(event)) {
@@ -112,10 +148,6 @@ export function bindInput(
 
     if (!keys[event.code]) {
       keys[event.code] = true
-
-      if (event.code === 'AltLeft' || event.code === 'AltRight') {
-        input.subsystemSelectModifier = true
-      } // end if subsystem selection modifier key pressed
 
       if (matchesBoundControl(event, 'moveForward')) {
         input.moveForward = true
@@ -133,36 +165,6 @@ export function bindInput(
         input.strafeRight = true
       } // end if strafeRight
 
-      if (matchesBoundControl(event, 'turnLeft')) {
-        input.turnLeft = true
-      } // end if turnLeft
-
-      if (matchesBoundControl(event, 'turnRight')) {
-        input.turnRight = true
-      } // end if turnRight
-
-      if (matchesBoundControl(event, 'lookUp')) {
-        input.lookUp = true
-        if (input.lookDown) {
-          input.lookUp = false
-          input.lookDown = false
-          input.pitchResetPending = true
-        } // end if pitch reset key combo detected
-      } // end if lookUp
-
-      if (matchesBoundControl(event, 'lookDown')) {
-        input.lookDown = true
-        if (input.lookUp) {
-          input.lookUp = false
-          input.lookDown = false
-          input.pitchResetPending = true
-        } // end if pitch reset key combo detected
-      } // end if lookDown
-
-      if (matchesBoundControl(event, 'recenterPitch')) {
-        input.pitchResetPending = true
-      } // end if recenterPitch
-
       if (matchesBoundControl(event, 'jump')) {
         input.jumpPending = true
       } // end if jump
@@ -172,10 +174,6 @@ export function bindInput(
         input.firePending = true
       } // end if fire
 
-      if (matchesBoundControl(event, 'reload')) {
-        event.preventDefault()
-        input.reloadPending = true
-      } // end if reload
 
       if (matchesBoundControl(event, 'melee')) {
         input.meleePending = true
@@ -243,7 +241,7 @@ export function bindInput(
   }) // end keydown listener
 
   document.addEventListener('keyup', (event) => {
-    if (isEditableEventTarget(event)) {
+    if (!keys[event.code] && isEditableEventTarget(event)) {
       return
     } // end if typing in editable field
 
@@ -263,10 +261,6 @@ export function bindInput(
       } // end if FPS mode movement key release
       return
     } // end if FPS mode key release should not affect mech controls
-
-    if (event.code === 'AltLeft' || event.code === 'AltRight') {
-      input.subsystemSelectModifier = !!keys.AltLeft || !!keys.AltRight
-    } // end if subsystem selection modifier key released
 
     if (matchesBoundControl(event, 'moveForward')) {
       input.moveForward = false

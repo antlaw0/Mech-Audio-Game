@@ -1,3 +1,4 @@
+import { resolveReloadDefinition } /* content profiles */ from '../systems/weapons/reload.js'
 import {
   BULLET_MAX_DIST,
   BULLET_SPEED,
@@ -13,7 +14,7 @@ import {
 } from './constants.js'
 import { loadPartCatalog } from '../data/parts/catalog.js'
 import type { PartDefinition } from '../data/parts/types.js'
-import type { MeleeWeaponStats, WeaponReloadDefinition, WeaponStats } from './types.js'
+import type { MeleeWeaponStats, WeaponStats } /* runtime types */ from './types.js'
 
 export interface PlayerWeaponDefinition extends WeaponStats {
   id: string
@@ -28,73 +29,6 @@ export interface PlayerMeleeWeaponDefinition extends MeleeWeaponStats {
   swingSoundPaths: string[]
   meleeHitSoundPath: string
 } // end interface PlayerMeleeWeaponDefinition
-
-function createPistolReloadDefinition(): WeaponReloadDefinition {
-  return {
-    timeline: [
-      { type: 'pause', durationMs: 100 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/pistol_reload_pt1.ogg' },
-      { type: 'pause', durationMs: 260 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/pistol_reload_pt2.ogg' },
-      { type: 'pause', durationMs: 40 }
-    ],
-    servoLoopSoundPath: 'assets/sounds/servoBed.ogg',
-    servoEffects: [
-      { type: 'pitch', startMs: 0, endMs: 100, magnitude: 0.5 },
-      { type: 'pitch', startMs: 408, endMs: 668, magnitude: 0.5 },
-      { type: 'pitch', startMs: 1082, endMs: 1122, magnitude: 0.5 }
-    ]
-  }
-} // end function createPistolReloadDefinition
-
-function createShotgunReloadDefinition(): WeaponReloadDefinition {
-  return {
-    timeline: [
-      { type: 'pause', durationMs: 80 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/rifle_reload_pt1.ogg' },
-      { type: 'pause', durationMs: 280 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/shotgun_reload.ogg' },
-      { type: 'pause', durationMs: 80 }
-    ],
-    servoLoopSoundPath: 'assets/sounds/servoBed.ogg',
-    servoEffects: [
-      { type: 'pitch', startMs: 0, endMs: 80, magnitude: 0.5 },
-      { type: 'pitch', startMs: 80, endMs: 606, magnitude: -0.25 },
-      { type: 'pitch', startMs: 606, endMs: 886, magnitude: 0.5 },
-      { type: 'pitch', startMs: 886, endMs: 1410, magnitude: -0.25 },
-      { type: 'pitch', startMs: 1410, endMs: 1490, magnitude: 0.5 }
-    ]
-  }
-} // end function createShotgunReloadDefinition
-
-function createAssaultRifleReloadDefinition(): WeaponReloadDefinition {
-  return {
-    timeline: [
-      { type: 'pause', durationMs: 60 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/rifle_reload_pt1.ogg' },
-      { type: 'pause', durationMs: 160 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/rifle_reload_pt2.ogg' },
-      { type: 'pause', durationMs: 220 },
-      { type: 'audio', soundPath: 'assets/sounds/weapons/reload/rifle_reload_pt3.ogg' },
-      { type: 'pause', durationMs: 80 }
-    ],
-    servoLoopSoundPath: 'assets/sounds/servoBed.ogg',
-    servoEffects: [
-      { type: 'pitch', startMs: 0, endMs: 60, magnitude: 0.65 },
-      { type: 'pitch', startMs: 586, endMs: 746, magnitude: 0.65 },
-      { type: 'pitch', startMs: 1834, endMs: 2054, magnitude: 0.5 },
-      { type: 'pitch', startMs: 2785, endMs: 2865, magnitude: 0.5 }
-    ]
-  }
-} // end function createAssaultRifleReloadDefinition
-
-function createSimpleReloadDefinition(soundPath: string): WeaponReloadDefinition {
-  return {
-    timeline: [{ type: 'audio', soundPath }],
-    servoLoopSoundPath: 'assets/sounds/servoBed.ogg',
-    servoEffects: []
-  }
-} // end function createSimpleReloadDefinition
 
 const WEAPON_SELECTION_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] as const
 const DEFAULT_FIRE_SOUND_FILENAME = 'pistol_fire.ogg'
@@ -117,35 +51,6 @@ const toWeaponSoundPath = (filename: string | undefined, fallbackFilename: strin
 const toOptionalWeaponSoundPath = (filename: string | undefined): string => {
   const cleaned = (filename ?? '').trim()
   return cleaned.length > 0 ? `assets/sounds/weapons/${cleaned}` : ''
-}
-
-const toReloadSoundPath = (filename: string): string => {
-  return `assets/sounds/weapons/reload/${filename.trim()}`
-}
-
-const resolveReloadDefinition = (definition: PartDefinition): WeaponReloadDefinition => {
-  const explicitReload = (definition.reloadSound ?? '').trim()
-  if (explicitReload.length > 0) {
-    return createSimpleReloadDefinition(toReloadSoundPath(explicitReload))
-  }
-
-  switch (definition.id) {
-    case 'basic.pistol':
-    case 'basic.laser-pistol':
-      return createPistolReloadDefinition()
-    case 'basic.shotgun':
-      return createShotgunReloadDefinition()
-    case 'basic.assault-rifle':
-      return createAssaultRifleReloadDefinition()
-    case 'basic.sniper-rifle':
-      return createSimpleReloadDefinition('assets/sounds/weapons/reload/sniper_reload.ogg')
-    case 'basic.rocket-launcher':
-    case 'basic.missile-launcher':
-    case 'basic.plasma-cannon':
-      return createSimpleReloadDefinition('assets/sounds/weapons/reload/reload.ogg')
-    default:
-      return createSimpleReloadDefinition('assets/sounds/weapons/reload/reload.ogg')
-  }
 }
 
 const resolveWeaponType = (definition: PartDefinition): WeaponStats['weaponType'] => {

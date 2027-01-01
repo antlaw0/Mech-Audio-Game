@@ -1,3 +1,4 @@
+import { EnemyComponents, traceBody, type ImpactOffset } /* shared direct damage */ from './component-damage.js'
 import {
   addComponent,
   addEntity,
@@ -61,7 +62,6 @@ const MISSILE_TARGET_NONE = 0
 const MISSILE_TARGET_PLAYER = 0xffffffff
 const BULLET_HIT_RADIUS = 0.25
 const PLAYER_HIT_HALF_HEIGHT = 0.55
-const TANK_HIT_HALF_HEIGHT = 0.6
 const WORLD_CHUNK_SIZE = 64
 const MISSILE_SPEED_GLOBAL_SCALE = 0.28
 const MISSILE_LIFETIME_GUIDANCE_BUFFER_SECONDS = 0.45
@@ -226,6 +226,7 @@ interface MissileTargetVelocityState {
 }
 
 type CombatEcsWorld = IWorld & {
+  components: Map<number, EnemyComponents>
   customConfigs: Map<number, EnemyDefinitionConfig>
   missileExplosionSounds: Map<number, string[]>
   missileTrails: Map<number, TrailPoint[]>
@@ -307,6 +308,7 @@ function addTank(world: CombatEcsWorld, x: number, y: number, enemyId: EnemyId =
   Meta.distance[tank] = 0
   Meta.alive[tank] = 1
   Health.hp[tank] = definition.maxHp
+  world.components.set(tank, new EnemyComponents(getLayoutIdForEntityType(definition.id), definition.maxHp, definition.collisionRadius))
   EnemyProfile.id[tank] = ENEMY_NUMERIC_ID[enemyId]
   Flight.airborne[tank] = definition.airborne ? 1 : 0
   Flight.height[tank] = definition.airborne ? Math.max(0, definition.flightHeight) : 0
@@ -433,6 +435,7 @@ function chooseAutomaticBurstRoundCount(definition: EnemyDefinitionConfig): numb
 
 export function createCombatEcsWorld(): CombatEcsWorld {
   const world = createWorld() as CombatEcsWorld
+  world.components = new Map()
   world.customConfigs = new Map()
   world.missileExplosionSounds = new Map()
   world.missileTrails = new Map()
@@ -669,6 +672,7 @@ function addTankFromConfig(world: CombatEcsWorld, x: number, y: number, config: 
   Meta.distance[tank] = 0
   Meta.alive[tank] = 1
   Health.hp[tank] = config.maxHp
+  world.components.set(tank, new EnemyComponents(getLayoutIdForEntityType(config.id), config.maxHp, config.collisionRadius))
   EnemyProfile.id[tank] = ENEMY_NUMERIC_ID[config.id]
   Flight.airborne[tank] = config.airborne ? 1 : 0
   Flight.height[tank] = config.airborne ? Math.max(0, config.flightHeight ?? 0) : 0
@@ -1068,9 +1072,7 @@ export function spawnPlayerMissile(
     ? 0
     : clampedSpeedFraction * (WEAPON_MOVEMENT_ACCURACY_PENALTY / clampedStability)
   const accuracyHalfAngle = baseHalfAngle * (1 + movementPenaltyFactor)
-  const launchOffset = hasValidTarget
-    ? { yawOffset: 0, pitchOffset: 0 }
-    : sampleConeOffset(accuracyHalfAngle)
+  const launchOffset = sampleConeOffset(accuracyHalfAngle)
   const turnRate = Math.max(0, Math.min(1, trackingRating)) * 8.8
   const helicopterLauncherSpeed = getEnemyDefinition('helicopter').missileLauncher?.speed
   const homingSpeed = Math.max(1, helicopterLauncherSpeed ?? speed)
@@ -1139,20 +1141,15 @@ function getPitchToTarget(
   return clampProjectilePitch(Math.atan2(originZ - targetZ, Math.max(horizontalDistance, 0.0001)))
 } // end function getPitchToTarget
 
-function applyDirectFireDamageToTankCore(tank: number, rawDamage: number): number {
-  // Ticket 23: direct-fire damage routes to Core while subsystem routing is not yet implemented.
-  const appliedDamage = Math.max(1, Math.round(rawDamage))
-  Health.hp[tank] = (Health.hp[tank] ?? 0) - appliedDamage
-  return appliedDamage
-} // end function applyDirectFireDamageToTankCore
-
+// Both ballistic and instantaneous shots arrive here after the first physical hit.
 export function applyDirectHitscanDamage(
   world: CombatEcsWorld,
   entity: number,
   rawDamage: number,
   audio: AudioController,
   player: Player,
-  suppressHitConfirm = false
+  suppressHitConfirm = false,
+  impact?: ImpactOffset
 ): {
   appliedDamage: number
   killed: boolean
@@ -1174,6 +1171,7 @@ export function applyDirectHitscanDamage(
   } // end if entity has no position data
 
   const appliedDamage = Math.max(1, Math.round(rawDamage))
+  if (impact) world.components.get(entity)?.hit(impact, appliedDamage)
   Health.hp[entity] = (Health.hp[entity] ?? 0) - appliedDamage
   const killed = (Health.hp[entity] ?? 0) <= 0
 
@@ -1190,7 +1188,6 @@ export function applyDirectHitscanDamage(
     }
   }
 
-  void world
   return {
     appliedDamage,
     killed,
@@ -1519,12 +1516,15 @@ export function stepCombatEcsWorld(
     } // end if LOD simulation gating
 
     // --- Tank movement ---
+    const parts = world.components.get(tank)
+    const attackRate = parts?.attackRate ?? 1
+    const attackStep = simulationStepSeconds * attackRate
     const directionToPlayer = Math.atan2(player.y - tankY, player.x - tankX)
     let targetMovementAngle = meleeDefinition
       ? directionToPlayer
       : movementAngle
     const meleeCooldownRemaining = meleeDefinition
-      ? Math.max(0, cannonCooldown - simulationStepSeconds)
+      ? Math.max(0, cannonCooldown - attackStep)
       : 0
     const meleeCanReposition = meleeDefinition !== undefined && meleeCooldownRemaining > 0
     let meleeRepositionAngle = movementAngle
@@ -1546,7 +1546,7 @@ export function stepCombatEcsWorld(
     } // end if melee enemy should reposition this frame
 
     const isStationary = enemyDefinition.behavior.stationary
-    const movementScale = shouldMeleeReposition ? 0.62 : 1
+    const movementScale = (shouldMeleeReposition ? 0.62 : 1) * (parts?.speed ?? 1)
     const moveStep = isStationary ? 0 : enemyDefinition.movementSpeed * simulationStepSeconds * movementScale
     const nextX = tankX + Math.cos(targetMovementAngle) * moveStep
     const nextY = tankY + Math.sin(targetMovementAngle) * moveStep
@@ -1604,7 +1604,13 @@ export function stepCombatEcsWorld(
           { x: player.x, y: player.y, z: (player.z ?? 0) + PLAYER_HEIGHT }
         )
       : false
-    const canShootByLos = enemyDefinition.behavior.lineOfSightRequiredToShoot ? hasLos : true
+    if (attackRate === 0) {
+      Behavior.burstShotsRemaining[tank] = 0
+      Behavior.attackWindupSeconds[tank] = 0
+      continue
+    } // end disabled turret
+    const canShootByLos = (!enemyDefinition.behavior.lineOfSightRequiredToShoot || hasLos)
+      && (parts?.sensorRange === 1 || dist <= enemyDefinition.behavior.preferredEngageRange * (parts?.sensorRange ?? 1))
     const threatDelaySeconds = enemyDefinition.threatDelaySeconds
 
     if (meleeDefinition) {
@@ -1644,7 +1650,7 @@ export function stepCombatEcsWorld(
     } // end if enemy uses melee combat
 
     if (attackWindup > 0) {
-      const newWindup = Math.max(0, attackWindup - simulationStepSeconds)
+      const newWindup = Math.max(0, attackWindup - attackStep)
       Behavior.attackWindupSeconds[tank] = newWindup
       if (newWindup <= 0 && canShootByLos && dist < enemyDefinition.behavior.preferredEngageRange) {
         const automaticFire = getAutomaticFireDefinition(enemyDefinition)
@@ -1663,7 +1669,7 @@ export function stepCombatEcsWorld(
         } // end if automatic or single-shot fire mode
       } // end if windup completed and target valid
     } else {
-      const newCooldown = Math.max(0, cannonCooldown - simulationStepSeconds)
+      const newCooldown = Math.max(0, cannonCooldown - attackStep)
       Behavior.cannonFireCooldown[tank] = newCooldown
       if (canShootByLos && dist < enemyDefinition.behavior.preferredEngageRange && newCooldown <= 0) {
         Behavior.attackWindupSeconds[tank] = threatDelaySeconds
@@ -1680,7 +1686,7 @@ export function stepCombatEcsWorld(
       const burstIntervalSeconds = automaticFire?.enabled
         ? Math.max(0.01, automaticFire.burstIntervalSeconds)
         : enemyDefinition.fireRateSeconds
-      burstTimerSeconds = Math.max(0, burstTimerSeconds - simulationStepSeconds)
+      burstTimerSeconds = Math.max(0, burstTimerSeconds - attackStep)
 
       while (remainingBurstShots > 0 && burstTimerSeconds <= 0) {
         if (enemyDefinition.missileLauncher?.enabled) {
@@ -2007,6 +2013,41 @@ export function stepCombatEcsWorld(
       ? originHeight - Math.sin(pitch) * step
       : getProjectileHeight(originHeight, nextDist, pitch)
 
+    const worldHit = traceWorldHit3D(
+      collisionWorld,
+      { x: currentX, y: currentY, z: currentHeight },
+      { x: nextX, y: nextY, z: nextHeight },
+      Math.max(0.02, bulletRadius * 0.55)
+    )
+    if (kind === KIND_BULLET) {
+      // Fast rounds can cross a whole enemy between frames. Clip the sweep at cover, ground and range.
+      const slope = -Math.tan(pitch)
+      const wallDistance = worldHit ? Math.hypot(worldHit.x - currentX, worldHit.y - currentY) : Infinity
+      const limit = Math.min(step, maxDist - currentDist, computeFloorCeilHitDistance(originHeight, pitch) - currentDist, wallDistance)
+      let first: (ImpactOffset & { distance: number; id: number } /* hit */) | null = null
+      for (const tank of tankEntities) {
+        if (Meta.alive[tank] !== 1) continue
+        const dx = Position.x[tank]! - currentX
+        const dy = Position.y[tank]! - currentY
+        const radius = Meta.radius[tank]!
+        if (Math.abs(dx) > step + radius + bulletRadius || Math.abs(dy) > step + radius + bulletRadius) continue
+        const dz = Math.max(0, Flight.height[tank] ?? 0) + PLAYER_HEIGHT - currentHeight
+        const hit = traceBody(dx, dy, dz, cosA, sinA, slope, limit, radius, bulletRadius)
+        if (hit && hit.distance < wallDistance && (!first || hit.distance < first.distance)) {
+          first = { ...hit, id: tank } // end nearest collision
+        } // end closer tank
+      } // end sweep
+      if (first) {
+        Meta.alive[entity] = 0
+        applyDirectHitscanDamage(world, first.id, ProjectileStats.damage[entity] ?? 10, audio, player, false, first)
+        audio.playImpact(currentX + cosA * first.distance, currentY + sinA * first.distance,
+          player.x, player.y, player.angle, impactFrameCount++ * IMPACT_STAGGER_SECONDS, {
+            source: 'projectile', surfaceMaterial: SURFACE_MATERIAL.metal,
+            isEnemyImpact: true, isPlayerEngagedTarget: true, priorityBoost: 0.25
+          }) // end direct impact
+        continue
+      } // end projectile consumed
+    } // end player round
     if (kind === KIND_MISSILE) {
       const lifetimeRemaining = (MissileStats.lifetime[entity] ?? 0) - deltaSeconds
       MissileStats.lifetime[entity] = lifetimeRemaining
@@ -2046,12 +2087,6 @@ export function stepCombatEcsWorld(
         continue
       } // end if max distance reached
     }
-    const worldHit = traceWorldHit3D(
-      collisionWorld,
-      { x: currentX, y: currentY, z: currentHeight },
-      { x: nextX, y: nextY, z: nextHeight },
-      Math.max(0.02, bulletRadius * 0.55)
-    )
     if (worldHit) {
       if (kind === KIND_MISSILE) {
         detonateMissile(entity, worldHit.x, worldHit.y, Math.max(0, worldHit.z))
@@ -2075,57 +2110,6 @@ export function stepCombatEcsWorld(
       continue
     } // end if wall hit
 
-    // --- Player bullets hitting tanks ---
-    if (kind === KIND_BULLET) {
-      for (const tank of tankEntities) {
-        const tankAlive = Meta.alive[tank] ?? 0
-        if (tankAlive !== 1) {
-          continue
-        } // end if tank dead
-
-        const targetX = getNumber(Position.x, tank)
-        const targetY = getNumber(Position.y, tank)
-        const targetRadius = getNumber(Meta.radius, tank)
-        if (targetX === null || targetY === null || targetRadius === null) {
-          continue
-        } // end if target data missing
-
-        const dx = nextX - targetX
-        const dy = nextY - targetY
-        const tankCenterHeight = Math.max(0, Flight.height[tank] ?? 0) + PLAYER_HEIGHT
-        if (Math.hypot(dx, dy) < targetRadius + bulletRadius && Math.abs(nextHeight - tankCenterHeight) <= TANK_HIT_HALF_HEIGHT) {
-          Meta.alive[entity] = 0
-          const projectileDamage = getNumber(ProjectileStats.damage, entity) ?? 10
-          applyDirectFireDamageToTankCore(tank, projectileDamage)
-          audio.playImpact(
-            targetX,
-            targetY,
-            player.x,
-            player.y,
-            player.angle,
-            impactFrameCount * IMPACT_STAGGER_SECONDS,
-            {
-              source: 'projectile',
-              surfaceMaterial: SURFACE_MATERIAL.metal,
-              isEnemyImpact: true,
-              isPlayerEngagedTarget: true,
-              priorityBoost: 0.25
-            }
-          )
-          impactFrameCount++
-          audio.playTankHitConfirm(targetX, targetY, player.x, player.y, player.angle)
-
-          if ((Health.hp[tank] ?? 0) <= 0) {
-            Meta.alive[tank] = 0
-            TankExplosion.maxDuration[tank] = 0.7
-            TankExplosion.timeRemaining[tank] = 0.7
-            audio.playTankDeathConfirm(targetX, targetY, player.x, player.y, player.angle)
-          } // end if tank died
-
-          break
-        } // end if tank hit
-      } // end for each tank
-    } // end if player bullet
 
     if (kind === KIND_MISSILE) {
       const targetId = MissileStats.targetId[entity] ?? MISSILE_TARGET_NONE
@@ -2289,6 +2273,7 @@ export function stepCombatEcsWorld(
           continue
         } // end if waiting for explosion animation to finish
       } // end if tank entity
+      world.components.delete(entity)
       world.customConfigs.delete(entity)
       world.missileExplosionSounds.delete(entity)
       world.missileTrails.delete(entity)
@@ -2402,9 +2387,10 @@ export function getCombatRenderState(world: CombatEcsWorld): {
       continue
     } // end if missing tank render data
 
-    const profile = getEnemyDefinitionFromNumericId(EnemyProfile.id[tank] ?? ENEMY_NUMERIC_ID.tank)
-    const velocityX = isMoving ? Math.cos(movementAngle) * profile.movementSpeed : 0
-    const velocityY = isMoving ? Math.sin(movementAngle) * profile.movementSpeed : 0
+    const profile = world.customConfigs.get(tank) ?? getEnemyDefinitionFromNumericId(EnemyProfile.id[tank] ?? ENEMY_NUMERIC_ID.tank)
+    const movementSpeed = profile.movementSpeed * (world.components.get(tank)?.speed ?? 1)
+    const velocityX = isMoving ? Math.cos(movementAngle) * movementSpeed : 0
+    const velocityY = isMoving ? Math.sin(movementAngle) * movementSpeed : 0
     const customSounds = world.customConfigs.get(tank)?.sounds
 
     tanks.push({
@@ -2497,6 +2483,7 @@ export function clearCombatEntities(world: CombatEcsWorld): number {
       continue
     } // end if entity is not removable by clear command
 
+    world.components.delete(entity)
     world.customConfigs.delete(entity)
     world.missileExplosionSounds.delete(entity)
     world.missileTrails.delete(entity)

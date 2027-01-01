@@ -1,3 +1,4 @@
+import { StaticScenery } /* fixed transforms */ from './static-scenery.js'
 import * as THREE from 'three'
 import { MAP_HEIGHT, MAP_WIDTH } from './constants.js'
 import { getCell } from './map-data.js'
@@ -502,7 +503,7 @@ export function createThreeRenderSystem(createArgs: ThreeRendererCreateArgs): Th
       return existing
     }
 
-    const group = new THREE.Group()
+    const group = new StaticScenery()
     group.visible = true
     group.frustumCulled = true
     staticChunkGroups.set(key, group)

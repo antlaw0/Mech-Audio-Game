@@ -10,7 +10,7 @@ Do not begin by rewriting it.
 Check:
 
 1. The task acceptance criteria in `SESSION_NOTES.md`.
-2. Repository rules in `AI_CONTEXT.md`.
+2. Repository rules and verification gates in `AGENTS.md`.
 3. Relevant status and roadmap entries.
 4. Source-of-truth ownership.
 5. Duplicate calculations or state.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { copyFile, mkdir, readFile } from 'node:fs/promises'
+import { execFileSync } /* optional revision */ from 'node:child_process'
+import { copyFile, mkdir, readFile, writeFile } /* build output */ from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -19,6 +20,14 @@ const main = async () => {
   const sourceContents = await readFile(SRC_PARTS_PATH, 'utf8')
   await mkdir(DIST_PARTS_DIR, { recursive: true })
   await copyFile(SRC_PARTS_PATH, DIST_PARTS_PATH)
+  let revision = 'unknown'
+  try {
+    const git = (...args) => execFileSync('git',['--no-optional-locks',...args],{ cwd:PROJECT_ROOT,encoding:'utf8',stdio:['ignore','pipe','ignore'] } /* metadata */).trim()
+    revision = git('rev-parse','--short','HEAD') + (git('status','--porcelain') ? ' local edits' : '')
+  } catch { // ZIP checkouts still build
+    revision = 'no Git revision'
+  } // optional revision
+  await writeFile(path.resolve(DIST_PARTS_DIR,'../../build.txt'),revision + ' client build ' + new Date().toISOString())
 
   const syncedContents = await readFile(DIST_PARTS_PATH, 'utf8')
   if (syncedContents !== sourceContents) {

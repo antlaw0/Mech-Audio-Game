@@ -1113,6 +1113,7 @@
   </style>
 </head>
 <body>
+  <div id="targetingStatus" class="runtime-debug-sr" aria-live="off"></div>
 <canvas id="gameCanvas"></canvas>
 <div id="navigationOverlay" aria-hidden="true">
   <header class="navigation-panel" aria-label="Navigation Menu">
@@ -1257,7 +1258,7 @@
         </div>
       </section>
       <section id="pauseDebugControlsPanel" class="pause-debug-tab-panel pause-controls-panel" role="tabpanel" aria-label="Controls">
-        <div id="pauseControlsStatus" class="pause-controls-status" aria-live="assertive" aria-atomic="true">Select a control binding button, then press Enter, Space, or click to capture. Numpad bindings work when Num Lock is off.</div>
+        <div id="pauseControlsStatus" class="pause-controls-status" aria-live="assertive" aria-atomic="true">Select a control binding button, then press Enter, Space, or click to capture. Default controls use Numpad 5 for target lock, 1 and 3 for left and right hands, and 7 and 9 for left and right shoulders. While locked, Numpad 8, 2, 4 and 6 navigate parts. Top-row 5 returns to general targeting or recenters pitch when unlocked.</div>
         <div id="pauseControlsList" class="pause-controls-list"></div>
       </section>
     </div>

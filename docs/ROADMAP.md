@@ -202,7 +202,7 @@ npm run verify
 
 ## D0.4 Reproducible Debug Scenarios
 
-Status: Not Started  
+Status: In progress. Isolated fixtures are available via [the local commands](trace-usage-guide.md). Live world presets, facility access and mission completion remain open.
 Priority: High  
 Dependencies: D0.2
 
@@ -244,7 +244,7 @@ Common test states can be loaded without manually entering many console commands
 
 ## D0.5 Exportable Diagnostic Report
 
-Status: Not Started  
+Status: Implemented for available state. See [the export procedure](trace-usage-guide.md). Anthony reported passing the requested Windows playtest, including NVDA, export, missile warnings and the sustained-fire check. No instrumented live frame-time measurement was claimed.
 Priority: High  
 Dependencies: D0.2
 

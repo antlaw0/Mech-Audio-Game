@@ -1,5 +1,16 @@
 # Trace Usage Guide
 
+## Phase 2 local checks
+
+From the repository root, run `npm run scenario -- list`, `npm run scenario -- targeting` or `npm run scenario` for all fixtures. Run `npm run test:focus -- scenarios` for repeated resets, actual projectile impacts, trace and export tests. Each isolated run recreates state with fixed inputs and simulated time. The seed label is reserved for randomized inputs. No fixture needs playback, persistence or a running game.
+
+In the test map, use the Backquote key outside editable controls to open the developer console. Enter `scenario list`, then `scenario missile-threat`. Repeat to reproduce detection, terminal and stop requests. These are isolated checks. They do not place enemies in the live world. `scenario reset` forgets the last result. Inventory-full uses one authored maximum stack, since cargo has no global slot limit. Garage-loadout checks equipment weight changes only. Facility and mission scenarios await runtime owners.
+
+Enter `diagnostics.export` to download mech-diagnostics.txt. Add a domain such as `diagnostics.export targeting`, `diagnostics.export weapons` or `diagnostics.export resources` to restrict trace details. The report separates live values from the last isolated run. It contains up to five runtime error categories, one recent frame boundary per domain, and up to fourteen recent details. The shared trace retains 500 events plus references to 32 recent decision or critical events to survive frame churn. Build metadata identifies the last client build, which can predate watch edits. No raw error text, paths, stacks or player names are included.
+
+Manual check with run.bat and NVDA: record a lock attempt, reopen the console, export targeting, open the downloaded file and confirm the decision and target agree with what was heard. Check that the console remains keyboard operable and focus returns on close. Confirm live inventory and equipment are unchanged. A download request cannot establish that the browser saved the file. Check perceived audio and frame smoothness during sustained fire.
+
+
 This guide defines lightweight, repeatable workflows for using the Mech Audio Game trace system during debugging.
 
 Scope:

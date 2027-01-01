@@ -1,3 +1,8 @@
+import { traceBody } /* shared hit geometry */ from './component-damage.js'
+import { navigateSubsystem, describeSelection, type AimCommand } /* locked controls */ from './subsystem-navigation.js'
+import { resolveDirectAim } /* shared weapon aim */ from './direct-aim.js'
+import { frameProbe, measureFrame, reportTiming } /* local diagnostics */ from './playtest-timing.js'
+import { createMinigunSpool } /* mechanical spin-up */ from './weapon-timing.js'
 import {
   BOOST_EP_DRAIN_PER_SECOND,
   CANVAS_HEIGHT_LIMIT,
@@ -37,13 +42,12 @@ import {
   stepCombatEcsWorld
 } from './combat-ecs.js'
 import { createPilotLockState, stepPilotLock } from './pilot-lock.js'
-import { createTargetLockState, updateTargetLock, type LockLevel, type TargetLockUpdate } from './target-lock.js'
+import { createTargetLockState, updateTargetLock, type TargetLockUpdate } from './target-lock.js'
 import {
   getAdjacentSubsystem,
   getExposedSubsystems,
   getFallbackSubsystem,
   getTargetLayout,
-  type TargetLayoutDirection,
   type TargetLayoutEntity,
   type TargetLayoutId
 } from './target-layout.js'
@@ -69,7 +73,7 @@ import { createGarageStore } from '../ui/garage/store.js'
 import { createUiAudioService, UiSound } from '../systems/audio/uiAudio.js'
 import { createThreeRenderSystem } from './three-render.js'
 import { createUpdateState, updateFrame } from './update.js'
-import { applyFlightEligibilityLoss } from './flight-control-state.js'
+import { applyFlightEligibilityLoss, applyEmptyEnergyShutdown } /* flight transitions */ from './flight-control-state.js'
 import { consumeUpdateFrameInput } from './frame-input.js'
 import { createWorldMapOverlay } from './world-map-overlay.js'
 import {
@@ -107,7 +111,9 @@ import {
   getTotalMechWeight,
   type OverencumbranceThresholds
 } from '../systems/weight/mechWeight.js'
-import { trace } from '../../../shared/dist/trace.js'
+import { trace, getLatestTraceEvents, getSignificantTraceEvents } /* reports */ from '../../../shared/dist/trace.js'
+import { createDiagnosticHistory, formatReport, downloadReport } /* local text */ from './diagnostic-report.js'
+import { runScenario, scenarioIds, lockNotice } /* isolated fixtures */ from './debug-scenarios.js'
 import type { AudioCategory, AudioVolumeChannel } from './types.js'
 import type { WorldPosition } from './types.js'
 import type { MovementDebugSnapshot } from './movement-debug.js'
@@ -548,13 +554,14 @@ function startTestMap(): void {
   const mapData = createMapData()
   const sprites = createSprites()
   const collisionWorld = createWorldCollisionWorld(mapData, sprites)
+  const streamingChunkSize = 32
   const worldStreaming = createWorldStreamingManager({
     mapData,
     sprites,
     mapWidth: MAP_WIDTH,
     mapHeight: MAP_HEIGHT,
     config: {
-      chunkSize: 32,
+      chunkSize: streamingChunkSize,
       activeRadiusChunks: 2,
       dormantRadiusChunks: 4,
       maxActivationsPerFrame: 2,
@@ -735,6 +742,15 @@ function startTestMap(): void {
   let devLastEvent = 'none'
   let devEventCounter = 0
   const devEventLog: string[] = []
+  const diagnosticHistory = createDiagnosticHistory(event => trace.emit(event))
+  const buildLabel = fetch(new URL('../build.txt',import.meta.url),{ cache:'no-store' } /* local build */)
+    .then(response => response.ok ? response.text() : 'unknown').catch(() => 'unknown')
+  let lastScenario: string[] = []
+  window.addEventListener('error', event => {
+    const kind = event.error instanceof Error ? event.error.name : 'Script error'
+    diagnosticHistory.recordError(['TypeError','ReferenceError','RangeError','SyntaxError'].includes(kind) ? kind : 'Script error')
+  } /* error category only */)
+  window.addEventListener('unhandledrejection', () => diagnosticHistory.recordError('Unhandled rejection'))
   const devDiagnosticsLog: string[] = []
   let devDiagnosticsEnabled = false
   let devDiagnosticsPartEffectsEnabled = true
@@ -755,14 +771,9 @@ function startTestMap(): void {
   let devApproxAcceleration = 0
   let devTargetLockedId: number | null = null
   let devTargetLockedName = 'None'
-  let previousSubsystemTargetId: number | null = null
-  let previousSubsystemNavLeft = false
-  let previousSubsystemNavRight = false
-  let previousSubsystemNavUp = false
-  let previousSubsystemNavDown = false
-  let wasSubsystemSelectionUnlocked = false
-  let lastAnnouncedSubsystemTargetId: number | null = null
-  let lastAnnouncedSubsystemNodeId: string | null = null
+  const pilotLock = createPilotLockState()
+  const navigationQueue: AimCommand[] = []
+  const targetingStatus = document.getElementById('targetingStatus')
   let devLastKnownLockTargetName = 'None'
   let devTargetLockMaxProgress = 100
   let devEnemyCount = 0
@@ -804,6 +815,11 @@ function startTestMap(): void {
   let devGhostMode = false
   let devEnergyStarved = false
   let activeMeleeDash: ActiveMeleeDashState | null = null
+  const minigunSpool = createMinigunSpool()
+  const stopMinigun = (): void => {
+    minigunSpool.reset()
+    audio.stopMinigunFiringLoop()
+  } // end stopMinigun
   let minigunShotAccumulator = 0
   let minigunPendingShots = 0
   let minigunSustainSeconds = 0
@@ -1333,7 +1349,7 @@ function startTestMap(): void {
     input.turnRight = false
     input.lookUp = false
     input.lookDown = false
-    input.subsystemSelectModifier = false
+    navigationQueue.length = 0
     input.pitchResetPending = false
     input.targetLockTogglePending = false
     input.fireHeld = false
@@ -1912,6 +1928,7 @@ function startTestMap(): void {
     } // end if not enough universal ammo for reload
 
     isReloading = true
+    const reloadStarted = performance.now()
     const reloadWeapon = playerWeapon
     const reloadWeaponId = playerWeapon.id
 
@@ -1931,6 +1948,7 @@ function startTestMap(): void {
           }
         }
         isReloading = false
+        reportTiming(reloadWeaponId + ' readyMs=' + Math.round(performance.now() - reloadStarted))
       })
   } // end function tryStartWeaponReload
 
@@ -2888,7 +2906,12 @@ function startTestMap(): void {
       return
     }
 
-    pauseControlsStatusElement.textContent = 'Select a control binding button, then press Enter, Space, or click to capture.'
+    const bindings = getControlBindings()
+    const directions = [bindings.lookUp, bindings.lookDown, bindings.turnLeft, bindings.turnRight].map(formatControlCode).join(', ')
+    pauseControlsStatusElement.textContent = 'Select a binding and press Enter or Space to change it. '
+      + formatControlCode(bindings.toggleTargetLock) + ' toggles target lock. While locked, '
+      + directions + ' select parts up, down, left and right. '
+      + formatControlCode(bindings.recenterPitch) + ' returns to general targeting. While unlocked it recenters pitch.'
   } // end function updatePauseControlsStatus
 
   const announceControlBindingAssigned = (actionId: ControlActionId, keyCode: string): void => {
@@ -3717,6 +3740,7 @@ function startTestMap(): void {
       await new Promise<void>((resolve) => {
         window.setTimeout(() => resolve(), 90)
       })
+      minigunSpool.reset()
       await audio.pauseAllAudio()
     } // end if game was not already paused
 
@@ -3778,7 +3802,12 @@ function startTestMap(): void {
       || isWorldMapVisible
   }
 
-  bindInput(input, audio, isGameplayInputBlocked, () => isDebugFpsModeEnabled)
+  window.addEventListener('blur', clearGameplayInputs)
+  bindInput(input, audio, isGameplayInputBlocked, () => isDebugFpsModeEnabled, command => {
+    if (pilotLock.targetId === null) return false
+    if (!activeMeleeDash) navigationQueue.push(command)
+    return true
+  }) // end locked aim dispatch
 
   document.addEventListener('mousemove', (event) => {
     if (!isDebugFpsModeEnabled || isGameplayInputBlocked()) {
@@ -4164,7 +4193,6 @@ function startTestMap(): void {
   spawnEnemyAtPosition(combatWorld, 268, 496, 'striker')
 
   const targetLockState = createTargetLockState()
-  const pilotLock = createPilotLockState()
   let latestLockUpdate: TargetLockUpdate = {
     justLocked: false,
     justLost: false,
@@ -4260,15 +4288,10 @@ function startTestMap(): void {
     targetLockState.lockRateMultiplier = 0
     targetLockState.retainedTargetId = null
     targetLockState.retentionActive = false
-    targetLockState.selectedSubsystem = null
-    previousSubsystemTargetId = null
-    previousSubsystemNavLeft = false
-    previousSubsystemNavRight = false
-    previousSubsystemNavUp = false
-    previousSubsystemNavDown = false
-    wasSubsystemSelectionUnlocked = false
-    lastAnnouncedSubsystemTargetId = null
-    lastAnnouncedSubsystemNodeId = null
+    if (!preservePilotLock || pilotLock.targetId === null) {
+      targetLockState.selectedSubsystem = null
+      navigationQueue.length = 0
+    } // end release or full reset
     devTargetLockedId = null
     devTargetLockedName = 'None'
     devLastKnownLockTargetName = 'None'
@@ -4366,6 +4389,8 @@ function startTestMap(): void {
     hitX: number
     hitY: number
     hitZ: number
+    side: number
+    up: number
   } | null => {
     let nearestHitDistance = Number.POSITIVE_INFINITY
     let nearestTargetId = -1
@@ -4373,42 +4398,22 @@ function startTestMap(): void {
     let nearestX = 0
     let nearestY = 0
     let nearestZ = 0
-
+    let side = 0
+    let up = 0
+    const horizontal = Math.hypot(dirX, dirY)
+    if (horizontal < 1e-8) return null
     for (const target of targets) {
-      if (!target.alive) {
-        continue
-      }
-
-      const centerX = target.x
-      const centerY = target.y
-      const centerZ = target.height + PLAYER_HEIGHT
-      const effectiveRadius = Math.max(0.2, Math.hypot(target.radius, 0.45))
-
-      const relX = centerX - originX
-      const relY = centerY - originY
-      const relZ = centerZ - originZ
-      const projection = (relX * dirX) + (relY * dirY) + (relZ * dirZ)
-      if (projection < 0 || projection > maxDistance) {
-        continue
-      }
-
-      const closestX = originX + (dirX * projection)
-      const closestY = originY + (dirY * projection)
-      const closestZ = originZ + (dirZ * projection)
-      const dX = centerX - closestX
-      const dY = centerY - closestY
-      const dZ = centerZ - closestZ
-      const distSq = (dX * dX) + (dY * dY) + (dZ * dZ)
-      const radiusSq = effectiveRadius * effectiveRadius
-      if (distSq > radiusSq) {
-        continue
-      }
-
-      const entryDistance = Math.max(0, projection - Math.sqrt(Math.max(0, radiusSq - distSq)))
+      if (!target.alive) continue
+      const hit = traceBody(target.x - originX, target.y - originY, target.height + PLAYER_HEIGHT - originZ,
+        dirX / horizontal, dirY / horizontal, dirZ / horizontal, maxDistance * horizontal, target.radius)
+      if (!hit) continue
+      const entryDistance = hit.distance / horizontal
       if (entryDistance >= nearestHitDistance) {
         continue
       }
 
+      side = hit.side
+      up = hit.up
       nearestHitDistance = entryDistance
       nearestTargetId = target.id
       nearestEnemyType = target.enemyType
@@ -4427,7 +4432,9 @@ function startTestMap(): void {
       hitDistance: nearestHitDistance,
       hitX: nearestX,
       hitY: nearestY,
-      hitZ: nearestZ
+      hitZ: nearestZ,
+      side,
+      up
     }
   } // end function findNearestHitscanTargetAlongRay
 
@@ -4509,7 +4516,7 @@ function startTestMap(): void {
     input.turnRight = false
     input.lookUp = false
     input.lookDown = false
-    input.subsystemSelectModifier = false
+    navigationQueue.length = 0
     input.pitchResetPending = false
     input.targetLockTogglePending = false
     input.toggleWorldMapPending = false
@@ -4611,6 +4618,7 @@ function startTestMap(): void {
   const blockedActionSpeechTimestamps = new Map<string, number>()
 
   const announceBlockedAction = (id: string, message: string, minIntervalMs = 900): void => {
+    diagnosticHistory.decision(id.startsWith('fire') || id.startsWith('switch') ? 'weapons' : 'resources','blocked',id)
     if (!('speechSynthesis' in window)) {
       return
     } // end if speech synthesis unavailable
@@ -4632,28 +4640,17 @@ function startTestMap(): void {
     window.speechSynthesis.speak(utterance)
   } // end function announceBlockedAction
 
-  const formatSubsystemSpeechLabel = (nodeId: string): string => {
-    return nodeId
-      .replace(/_/g, ' ')
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .trim()
-  } // end function formatSubsystemSpeechLabel
-
-  const announceSelectedSubsystem = (nodeId: string): void => {
-    if (!('speechSynthesis' in window)) {
-      return
-    } // end if speech synthesis unavailable
-
-    const label = formatSubsystemSpeechLabel(nodeId)
-    if (runtimeDebugSpeechStatusElement instanceof HTMLElement) {
-      runtimeDebugSpeechStatusElement.textContent = `Target subsystem: ${label}`
-    } // end if screen-reader status element exists
-    const utterance = new SpeechSynthesisUtterance(label)
-    utterance.rate = 1
-    utterance.pitch = 1
+  const announceTargeting = (message: string): void => {
+    const spoken = 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+    if (targetingStatus) {
+      targetingStatus.hidden = spoken
+      targetingStatus.setAttribute('aria-live', spoken ? 'off' : 'polite')
+      targetingStatus.textContent = message
+    } // end non-live targeting transcript with screen reader fallback
+    if (!spoken) return
     window.speechSynthesis.cancel()
-    window.speechSynthesis.speak(utterance)
-  } // end function announceSelectedSubsystem
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(message))
+  } // end announceTargeting
 
   const speakPercent = (label: string, value: number, maxValue: number): void => {
     if (!('speechSynthesis' in window)) {
@@ -5261,6 +5258,7 @@ function startTestMap(): void {
   const updateHeatState = (): HeatState => {
     const nextState = resolveHeatState(devCurrentHeat, devMaxHeat, devHeatState)
     if (nextState !== devHeatState) {
+      diagnosticHistory.decision('resources','heat',devHeatState + ' to ' + nextState)
       devHeatState = nextState
       nextEventTag(`Heat state changed: ${nextState}`)
     }
@@ -5324,6 +5322,7 @@ function startTestMap(): void {
   const updateEnergyStarvationState = (): boolean => {
     const starved = isEnergyStarved()
     if (starved !== devEnergyStarved) {
+      diagnosticHistory.decision('resources','energy',starved ? 'depleted' : 'restored')
       devEnergyStarved = starved
       nextEventTag(starved ? 'energy_starved' : 'energy_restored')
     }
@@ -5335,23 +5334,12 @@ function startTestMap(): void {
       return
     }
 
-    input.flightTogglePending = false
-    input.boostTogglePending = false
-
-    if (player.isBoosting) {
-      player.isBoosting = false
-      if (audio.isAudioStarted()) {
-        audio.stopBoostAudio()
-      }
-    }
-
-    if (player.isFlying && player.flightState !== 'descending' && player.flightState !== 'grounded') {
-      player.flightState = 'descending'
+    applyEmptyEnergyShutdown(player,input,() => {
+      if (audio.isAudioStarted()) audio.stopBoostAudio()
+    } /* boost */,() => {
       announceBlockedAction('flight-energy-starved', 'Energy starved. Flight disabled.')
-      if (audio.isAudioStarted()) {
-        audio.stopFlightLoop({ quickSpinDown: true })
-      }
-    }
+      if (audio.isAudioStarted()) audio.stopFlightLoop({ quickSpinDown:true } /* flight */)
+    } /* descent */)
   } // end function applyEnergyStarvationShutdown
 
   const inferMobilityTypeFromSource = (sourceRaw: string): MobilityType => {
@@ -5796,72 +5784,6 @@ if (predictedWeight > groundRatedLoad ) {
 
   syncGarageLoadoutToDevParts()
 
-  const getLockMaxProgressForLevel = (level: LockLevel): number => {
-    if (level === 'Bronze') {
-      return 24
-    }
-    if (level === 'Silver') {
-      return 59
-    }
-    if (level === 'Gold') {
-      return 84
-    }
-    return 100
-  } // end function getLockMaxProgressForLevel
-
-  const getLockLevelFromProgress = (lockProgress: number): LockLevel => {
-    if (lockProgress >= 85) {
-      return 'Platinum'
-    }
-    if (lockProgress >= 60) {
-      return 'Gold'
-    }
-    if (lockProgress >= 25) {
-      return 'Silver'
-    }
-    return 'Bronze'
-  } // end function getLockLevelFromProgress
-
-  const getInitialSelectedSubsystem = (entity: TargetLayoutEntity): string | null => {
-    const layout = getTargetLayout(entity)
-    if (layout === null) {
-      return null
-    } // end if layout is unavailable
-
-    const exposedNodes = getExposedSubsystems(entity)
-    if (exposedNodes.length <= 0) {
-      return null
-    } // end if no exposed subsystem node exists
-
-    if (exposedNodes.some((node) => node.nodeId === layout.defaultNode)) {
-      return layout.defaultNode
-    } // end if default node is exposed
-
-    const fallbackNode = getFallbackSubsystem(entity)
-    if (fallbackNode !== null && exposedNodes.some((node) => node.nodeId === fallbackNode.nodeId)) {
-      return fallbackNode.nodeId
-    } // end if fallback node is exposed
-
-    return exposedNodes[0]?.nodeId ?? null
-  } // end function getInitialSelectedSubsystem
-
-  const resolveValidSelectedSubsystem = (entity: TargetLayoutEntity, selectedSubsystem: string | null): string | null => {
-    const exposedNodes = getExposedSubsystems(entity)
-    if (exposedNodes.length <= 0) {
-      return null
-    } // end if no exposed subsystem node exists
-
-    if (selectedSubsystem !== null && exposedNodes.some((node) => node.nodeId === selectedSubsystem)) {
-      return selectedSubsystem
-    } // end if selected subsystem remains exposed
-
-    const fallbackNode = getFallbackSubsystem(entity)
-    if (fallbackNode !== null && exposedNodes.some((node) => node.nodeId === fallbackNode.nodeId)) {
-      return fallbackNode.nodeId
-    } // end if fallback node is exposed
-
-    return exposedNodes[0]?.nodeId ?? null
-  } // end function resolveValidSelectedSubsystem
 
   const getBaseTargetName = (target: TargetableEnemyRender | null): string => {
     if (!target) {
@@ -7006,6 +6928,14 @@ return [
       helpPath: ['Console', 'Utility']
     },
     {
+      syntax: 'diagnostics.export [domain]',
+      description: 'Download a plain-text report. Optional domains include targeting, weapons, resources and combat.',
+      helpPath: ['Console', 'Utility']
+    } /* export */, {
+      syntax: 'scenario [id]',
+      description: 'List or rerun an isolated fixture. Use scenario reset to forget the last result.',
+      helpPath: ['Console', 'Utility']
+    } /* scenarios */, {
       syntax: 'diagnostics.status',
       description: 'Show diagnostics mode state and current log size.',
       helpPath: ['Console', 'Utility']
@@ -8572,6 +8502,35 @@ return [
       return getDiagnosticsStatusLines()
     } // end if diagnostics.effects off command
 
+    if (command === 'scenario') {
+      const name = tokens[1]?.toLowerCase()
+      if (!name || name === 'list') return ['Isolated scenarios:', ...scenarioIds]
+      if (name === 'reset') {
+        lastScenario = []
+        return ['Cleared isolated result. Live game unchanged.']
+      } // clear
+      lastScenario = runScenario(name)
+      return [...lastScenario]
+    } // run isolated checks
+    if (command === 'diagnostics.export') {
+      const filter = tokens[1]?.toLowerCase() ?? 'all'
+      if (!/^[a-z-]+$/.test(filter) || tokens.length > 2) return ['Usage: diagnostics.export [domain]']
+      const build = await buildLabel
+      const events = [...getSignificantTraceEvents(),...getLatestTraceEvents(60).filter(event => event.level !== 'decision' && event.level !== 'critical')]
+        .sort((a,b) => a.timestamp.localeCompare(b.timestamp))
+      const report = formatReport({
+        build,lastScenario,player,chunkSize:streamingChunkSize,
+        heat: devCurrentHeat.toFixed(1) + '/' + devMaxHeat + ' ' + devHeatState,
+        weapon: playerWeapon.id + ' ammo ' + playerWeapon.ammoInClip + '/' + playerWeapon.clipSize,
+        parts: Array.from(devParts, ([slot,part]) => slot + ' ' + part.partId + ' ' + part.integrity + '/' + part.maxIntegrity + (part.online ? ' online' : ' offline')),
+        target: (pilotLock.targetId ?? 'manual') + ' subsystem ' + (targetLockState.selectedSubsystem ?? 'general') + ' unavailable seconds ' + pilotLock.unavailableSeconds.toFixed(2),
+        enemies: latestCombatRender.tanks.filter(enemy => enemy.alive).map(enemy => enemy.id + ' ' + enemy.enemyType + ' hp ' + enemy.health),
+        cargo: cargoInventory.getStacks().length + ' stacks, weight ' + cargoInventory.getCargoWeight().toFixed(2),
+        events, errors:diagnosticHistory.errors
+      } /* read existing values only */,filter)
+      downloadReport(report)
+      return ['Requested mech-diagnostics.txt download. Domain ' + filter + '.']
+    } // export
     if (normalizedCommand === 'diagnostics.status') {
       return getDiagnosticsStatusLines()
     } // end if diagnostics.status command
@@ -9122,6 +9081,8 @@ return [
 
   window.mechDev = {
     help: () => [
+      'window.mechDev.execute("scenario list")',
+      'window.mechDev.execute("diagnostics.export")',
       'window.mechDev.getState()',
       'window.mechDev.dumpMovement()',
       'window.mechDev.execute("FPSmode on")',
@@ -9171,7 +9132,18 @@ return [
     }
   }
 
+  const updateHudText = (element: Element, text: string): void => {
+    if (element.textContent !== text) element.textContent = text
+  } // end updateHudText
+
+  let lastWeaponStallMs = -Infinity
   const gameLoop = (timestampMs: number): void => {
+    const gapMs = timestampMs - lastTimeMs
+    if (!isPaused && (input.fireHeld || isReloading) && gapMs > 50 && timestampMs - lastWeaponStallMs > 1000) {
+      lastWeaponStallMs = timestampMs
+      diagnosticHistory.decision('weapons','frame-gap',(isReloading ? 'reload ' : 'fire ') + playerWeapon.id + ' ' + Math.round(gapMs) + ' ms')
+    } // bounded evidence from active play
+    measureFrame(timestampMs - lastTimeMs, isPaused)
     const baseDeltaSeconds = Math.min((timestampMs - lastTimeMs) / 1000, 0.05)
     lastTimeMs = timestampMs
     const deltaSeconds = baseDeltaSeconds * devTimeScale
@@ -9222,13 +9194,11 @@ return [
       }
     })
 
-    const activeChunkKeys = worldStreaming.getActiveChunkKeys()
-    const dormantChunkKeys = worldStreaming.getDormantChunkKeys()
-    setWorldCollisionActiveChunks(collisionWorld, activeChunkKeys)
-    threeRenderer.setChunkVisibility(activeChunkKeys, dormantChunkKeys)
+    frameProbe.mark('stream')
     applySubsystemIntegrityState()
     syncAuthoritativeMechStats()
 
+    frameProbe.mark('stats')
     if (baseDeltaSeconds > 0) {
       const sampledFps = 1 / baseDeltaSeconds
       devFps = devFps <= 0 ? sampledFps : (devFps * 0.9) + (sampledFps * 0.1)
@@ -9410,14 +9380,12 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
 
     const flightSpeedLimit = PLAYER_FLIGHT_SPEED * flightRuntimeProfile.speedMultiplier
     const dashActive = activeMeleeDash !== null
-    const cachedTurnLeft = input.turnLeft
-    const cachedTurnRight = input.turnRight
-    const cachedLookUp = input.lookUp
-    const cachedLookDown = input.lookDown
+
     const pilotTargets = input.targetLockTogglePending || pilotLock.targetId !== null
       ? [...latestCombatRender.enemies, ...latestCombatRender.tanks]
         .filter(target => target.alive && worldStreaming.isPositionActive(target.x, target.y))
       : []
+    const priorPilotId = pilotLock.targetId
     const selectedPilotTarget = pilotTargets.find(target => target.id === pilotLock.targetId)
     const visibleForPilot = (target: TargetableEnemyRender): boolean =>
       Math.hypot(target.x - player.x, target.y - player.y) <= playerWeapon.lockOnRange
@@ -9436,14 +9404,16 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       selectedVisible, deltaSeconds)
     if (pilotLockEvent !== null) {
       resetTargetLockState(true)
-      const message = pilotLockEvent === 'acquired' ? 'Target lock engaged'
-        : pilotLockEvent === 'released' ? 'Manual control'
-          : pilotLockEvent === 'lost' ? 'Target lost. Manual control' : 'No target in range'
-      if (runtimeDebugSpeechStatusElement instanceof HTMLElement) runtimeDebugSpeechStatusElement.textContent = message
-      if ('speechSynthesis' in window) {
-        const utterance = new SpeechSynthesisUtterance(message)
-        window.speechSynthesis.speak(utterance)
-      } // end if speech feedback available
+      navigationQueue.length = 0
+      targetLockState.selectedSubsystem = null
+      input.turnLeft = input.turnRight = input.lookUp = input.lookDown = false
+      input.pitchResetPending = false
+      const message = lockNotice(pilotLockEvent)
+      const reason = pilotLockEvent === 'lost'
+        ? (!selectedPilotTarget ? 'target removed' : player.hp <= 0 ? 'pilot destroyed' : isDebugFpsModeEnabled ? 'debug mode' : 'visibility or range timeout')
+        : pilotLockEvent === 'unavailable' ? 'no eligible candidate' : 'pilot toggle'
+      diagnosticHistory.decision('targeting',pilotLockEvent,reason,pilotLock.targetId ?? priorPilotId)
+      announceTargeting(message)
       if (pilotLockEvent === 'lost' || pilotLockEvent === 'released') audio.playLockLostChirp()
       if (pilotLockEvent === 'unavailable') audio.playNegativeActionTone()
     } // end if pilot lock transition
@@ -9451,7 +9421,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
     const automaticAim = !dashActive && !isDebugFpsModeEnabled && trackedTarget && (pilotCandidate !== null || selectedVisible)
       ? { yaw: Math.atan2(trackedTarget.y - player.y, trackedTarget.x - player.x), pitch: getTargetElevationOffset(trackedTarget) } // end delegated aim
       : undefined
-    const subsystemModifierHeld = !dashActive && pilotLock.targetId !== null
+    const navigatingTarget = !dashActive && pilotLock.targetId !== null
 
     if (dashActive) {
       input.firePending = false
@@ -9483,6 +9453,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       input.speakDestinationPending = false
     } // end if dash should lock out non-trajectory controls
 
+    frameProbe.mark('controls')
     const frameInput = consumeUpdateFrameInput(input)
     input.pitchResetPending = false
     if (isDebugFpsModeEnabled) {
@@ -9494,7 +9465,6 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       frameInput.turnRight = false
       frameInput.lookUp = false
       frameInput.lookDown = false
-      frameInput.subsystemSelectModifier = false
       frameInput.pitchResetPending = false
       frameInput.toggleWorldMapPending = false
       frameInput.reloadPending = false
@@ -9517,7 +9487,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       frameInput.refillEpPending = false
       frameInput.refillHpPending = false
     } // end if debug FPS flycam should lock out mech controls
-    if (subsystemModifierHeld) {
+    if (navigatingTarget) {
       frameInput.turnLeft = false
       frameInput.turnRight = false
       frameInput.lookUp = false
@@ -9534,7 +9504,6 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       frameInput.turnRight = false
       frameInput.lookUp = false
       frameInput.lookDown = false
-      frameInput.subsystemSelectModifier = false
       frameInput.pitchResetPending = false
       frameInput.toggleWorldMapPending = false
     } // end if dash should disable movement controls handled by default update
@@ -9713,6 +9682,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
         playerY: player.y
       }
     })
+    frameProbe.mark('movement')
     const pickupUpdate = pickupSystem.updatePlayerPresence({
       x: player.x,
       y: player.y,
@@ -9878,6 +9848,8 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     let frameIncomingHeatGain = 0
     let frameIncomingDamageTypes = new Set<IncomingDamageType>()
 
+    frameProbe.mark('resources')
+    let combatCounts: ReturnType<typeof getCombatEntityCounts> | undefined
     if (devAiEnabled) {
       const aiCadenceFrames = devEnemyCount > 36 ? 3 : devEnemyCount > 16 ? 2 : 1
       const aiSliceModulo = aiCadenceFrames >= 3 ? 3 : 2
@@ -9942,13 +9914,14 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
               return (bucketKey + schedulerFrameIndex) % 2 === 0
             }
           })
+          combatCounts = getCombatEntityCounts(combatWorld)
           trace.emit({
             domain: 'combat',
             event: 'exit',
             payload: {
               frame: updateScheduler.getFrameIndex(),
-              enemies: getCombatEntityCounts(combatWorld).enemies,
-              projectiles: getCombatEntityCounts(combatWorld).projectiles
+              enemies: combatCounts.enemies,
+              projectiles: combatCounts.projectiles
             }
           })
           trace.emit({
@@ -9993,7 +9966,8 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       nextEventTag(`Player took ${devLastDamageAmount.toFixed(1)} incoming damage (+${devLastHeatGain.toFixed(1)} heat)`)
     } // end if player took damage this frame
 
-    const combatCounts = getCombatEntityCounts(combatWorld)
+    frameProbe.mark('combat')
+    combatCounts ??= getCombatEntityCounts(combatWorld)
     devEnemyCount = combatCounts.enemies
     devProjectileCount = combatCounts.projectiles
 
@@ -10029,6 +10003,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     worldStreaming.recordProjectileUpdates(combatRenderForDisplay.bullets.length)
     worldStreaming.recordSimulatedAi(combatRenderForDisplay.tanks.filter((tank) => worldStreaming.isPositionActive(tank.x, tank.y) && tank.alive).length)
 
+    frameProbe.mark('snapshot')
     // --- Target lock evaluation ---
     const lockTargets: TargetableEnemyRender[] = [
       ...combatRenderForDisplay.enemies,
@@ -10046,7 +10021,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     } // end for each active lock target
     worldStreaming.recordTargetRefinements(lockTargets.length)
 
-    const targetingHotState = input.fireHeld || input.firePending || subsystemModifierHeld || lockTargets.length > 0
+    const targetingHotState = input.fireHeld || input.firePending || navigatingTarget || lockTargets.length > 0
     if (targetingHotState !== previousTargetingHotState || lockTargets.length !== previousTargetCount) {
       targetingScheduleEventToken += 1
       previousTargetingHotState = targetingHotState
@@ -10070,8 +10045,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     }, 0)
     const chipLockMultiplier = 1 + (Math.min(4, lockChipCount) * 0.06)
     const isHeadOperational = isDevPartOperational('Head')
-    const maxLockLevel: LockLevel = isHeadOperational ? 'Platinum' : 'Silver'
-    const maxLockProgress = getLockMaxProgressForLevel(maxLockLevel)
+    const maxLockProgress = 100
     const lockGainMultiplier = (isHeadOperational ? 1 : 0.4) * (1 - (minigunStabilityPenalty * 0.55))
 
     const lockModifiers = {
@@ -10082,7 +10056,6 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       computerLockRetention: computerLockMultiplier,
       chipLockMultiplier,
       ecmResistance: utilitySensorStrength,
-      maxLockLevel,
       lockGainMultiplier
     }
 
@@ -10165,102 +10138,44 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       targetPos
     )
 
-    const currentLockLevel = getLockLevelFromProgress(targetLockState.lockProgress)
-    const isBronzeLock = pilotLock.targetId !== null && lockUpdate.lockedTarget !== null && currentLockLevel === 'Bronze'
-
-    if (pilotLock.targetId === null || lockUpdate.lockedTarget === null) {
-      previousSubsystemTargetId = null
+    const components = pilotLock.targetId === null ? undefined : combatWorld.components.get(pilotLock.targetId)
+    const selectedPart = targetLockState.selectedSubsystem
+    if (selectedPart && components?.disabled.has(selectedPart)) {
       targetLockState.selectedSubsystem = null
-      wasSubsystemSelectionUnlocked = false
-      lastAnnouncedSubsystemTargetId = null
-      lastAnnouncedSubsystemNodeId = null
-    } else {
-      const targetEntity: TargetLayoutEntity = { layoutId: lockUpdate.lockedTarget.layoutId }
-      const targetChanged = previousSubsystemTargetId !== lockUpdate.lockedTarget.id
-      const subsystemUnlocked = true
-      const subsystemJustUnlocked = subsystemUnlocked && !wasSubsystemSelectionUnlocked
+      announceTargeting(describeSelection(selectedPart, {} /* label only */) + ' disabled. General targeting.')
+    } // end destroyed selection
 
-      if (targetChanged) {
-        previousSubsystemTargetId = lockUpdate.lockedTarget.id
-        targetLockState.selectedSubsystem = null
-      } // end if lock target changed
-
-      if (subsystemUnlocked && targetLockState.selectedSubsystem !== null) {
-        const previousSubsystem = targetLockState.selectedSubsystem
-        const validSubsystem = resolveValidSelectedSubsystem(targetEntity, previousSubsystem)
-        if (previousSubsystem !== null && validSubsystem !== previousSubsystem) {
-          announceBlockedAction('subsystem-unavailable', 'Subsystem unavailable')
-        } // end if subsystem fell out of exposed/valid state
-        targetLockState.selectedSubsystem = validSubsystem
-      }
-
-      const navLeftActive = subsystemModifierHeld && cachedTurnLeft
-      const navRightActive = subsystemModifierHeld && cachedTurnRight
-      const navUpActive = subsystemModifierHeld && cachedLookUp
-      const navDownActive = subsystemModifierHeld && cachedLookDown
-
-      const navLeftPressed = navLeftActive && !previousSubsystemNavLeft
-      const navRightPressed = navRightActive && !previousSubsystemNavRight
-      const navUpPressed = navUpActive && !previousSubsystemNavUp
-      const navDownPressed = navDownActive && !previousSubsystemNavDown
-      const navDirection: TargetLayoutDirection | null = navLeftPressed
-        ? 'left'
-        : navRightPressed
-          ? 'right'
-          : navUpPressed
-            ? 'up'
-            : navDownPressed
-              ? 'down'
-              : null
-
-      if (navDirection !== null) {
-        const currentSubsystem = targetLockState.selectedSubsystem
-        if (currentSubsystem === null) {
-          targetLockState.selectedSubsystem = getInitialSelectedSubsystem(targetEntity)
-        } else {
-          const adjacentSubsystem = getAdjacentSubsystem(targetEntity, currentSubsystem, navDirection)
-          if (adjacentSubsystem !== null) {
-            targetLockState.selectedSubsystem = adjacentSubsystem.nodeId
-          }
-        }
-        const postNavigationSubsystem = resolveValidSelectedSubsystem(targetEntity, targetLockState.selectedSubsystem)
-        if (targetLockState.selectedSubsystem !== null && postNavigationSubsystem !== targetLockState.selectedSubsystem) {
-          announceBlockedAction('subsystem-unavailable', 'Subsystem unavailable')
-        } // end if post-navigation subsystem became invalid
-        targetLockState.selectedSubsystem = postNavigationSubsystem
-      } // end if navigation direction was pressed
-
-      if (subsystemUnlocked && targetLockState.selectedSubsystem !== null) {
-        const shouldAnnounceSubsystem = subsystemJustUnlocked
-          || targetChanged
-          || lastAnnouncedSubsystemTargetId !== lockUpdate.lockedTarget.id
-          || lastAnnouncedSubsystemNodeId !== targetLockState.selectedSubsystem
-        if (shouldAnnounceSubsystem) {
-          announceSelectedSubsystem(targetLockState.selectedSubsystem)
-          lastAnnouncedSubsystemTargetId = lockUpdate.lockedTarget.id
-          lastAnnouncedSubsystemNodeId = targetLockState.selectedSubsystem
-        } // end if subsystem selection should be announced
-      }
-
-      if (!subsystemUnlocked) {
-        lastAnnouncedSubsystemTargetId = null
-        lastAnnouncedSubsystemNodeId = null
-      }
-
-      wasSubsystemSelectionUnlocked = subsystemUnlocked
-
-      previousSubsystemNavLeft = navLeftActive
-      previousSubsystemNavRight = navRightActive
-      previousSubsystemNavUp = navUpActive
-      previousSubsystemNavDown = navDownActive
-    }
-
-    if (!subsystemModifierHeld) {
-      previousSubsystemNavLeft = false
-      previousSubsystemNavRight = false
-      previousSubsystemNavUp = false
-      previousSubsystemNavDown = false
-    } // end if subsystem modifier released
+    if (navigationQueue.length > 0) {
+      const target = lockTargets.find(candidate => candidate.id === pilotLock.targetId && candidate.alive)
+      if (target && navigatingTarget && automaticAim) {
+        let selection = targetLockState.selectedSubsystem
+        let blocked = false
+        let unavailable = ''
+        for (const command of navigationQueue) {
+          unavailable = ''
+          const origin = selection ?? getTargetLayout(target)?.defaultNode
+          const neighbor = origin && command !== 'general' ? getAdjacentSubsystem(target, origin, command) : null
+          if (neighbor && components?.disabled.has(neighbor.nodeId)) {
+            unavailable = describeSelection(neighbor.nodeId, {} /* label */) + ' disabled. '
+            blocked = false
+            continue
+          } // end destroyed neighbor
+          const next = navigateSubsystem(target, selection, command, components?.disabled)
+          blocked = next === selection && command !== 'general'
+          selection = next
+        } // end ordered commands
+        targetLockState.selectedSubsystem = selection
+        const health = combatRenderForDisplay.tanks.find(tank => tank.id === target.id)
+        const integrity = selection && components && health ? components.integrity(selection, health.health) : null
+        const message = integrity === null ? describeSelection(selection, health ?? {} /* no health data */)
+          : describeSelection(selection, {} /* component only */) + '. Integrity ' + integrity + ' percent.'
+        diagnosticHistory.decision('targeting','navigation',blocked ? 'no adjacent part' : unavailable || 'selected',target.id,selection)
+        announceTargeting(blocked ? 'No part there. ' + message : unavailable + message)
+      } else if (pilotLock.targetId !== null) {
+        announceTargeting('Target temporarily unavailable.')
+      } // end target availability
+      navigationQueue.length = 0
+    } // end queued navigation
 
     const missileRequiresLock = playerWeapon.weaponType === 'missile'
       && (playerWeapon.lockOnTimeMs > 0 || playerWeapon.trackingRating > 0)
@@ -10311,6 +10226,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       missileLockToneTimerSeconds = 0
     } // end if missile-weapon lock processing
 
+    frameProbe.mark('targeting')
     const canUseCombatInputs = activeMeleeDash === null
     const shouldAttemptShot = canUseCombatInputs && (playerWeapon.isFullAuto ? input.fireHeld : input.firePending)
     if (input.firePending) {
@@ -10328,13 +10244,13 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       minigunPendingShots = 0
       minigunSustainSeconds = 0
       minigunRecoveryDelaySeconds = 0
-      audio.stopMinigunFiringLoop()
+      stopMinigun()
     } else if (!shouldAttemptShot) {
       if (input.fireHeld === false) {
         minigunLastTriggerReleaseMs = timestampMs
         minigunRecoveryDelaySeconds = Math.max(minigunRecoveryDelaySeconds, 0.22)
       }
-      audio.stopMinigunFiringLoop()
+      stopMinigun()
     }
 
     if (minigunRecoveryDelaySeconds > 0) {
@@ -10357,7 +10273,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
     if (shouldAttemptShot && isReloading) {
       if (minigunEquippedNow) {
-        audio.stopMinigunFiringLoop()
+        stopMinigun()
       }
     }
 
@@ -10370,19 +10286,19 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         audio.playNegativeActionTone()
         announceBlockedAction('fire-overheat', 'Cannot fire. Overheated.')
         if (minigunEquippedNow) {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
         }
       } else if (isEnergyStarved() && weaponUsesEnergy) {
         audio.playNegativeActionTone()
         announceBlockedAction('fire-energy-starved', 'Cannot fire. Energy starved.')
         if (minigunEquippedNow) {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
         }
       } else if (!canUseRangedSubsystem()) {
         audio.playNegativeActionTone()
         announceBlockedAction('fire-ranged-offline', 'Cannot fire. Right arm or right hand is offline.')
         if (minigunEquippedNow) {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
         }
       } else if (weaponUsesAmmo && playerWeapon.ammoInClip <= 0) {
         if (!hasPlayedEmptyClipForCurrentTriggerPull) {
@@ -10391,19 +10307,25 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
           hasPlayedEmptyClipForCurrentTriggerPull = true
         } // end if empty clip sound has not played for this trigger pull
         if (minigunEquippedNow) {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
         }
       } else if (weaponUsesEnergy && player.ep < shotEnergyCost) {
         audio.playNegativeActionTone()
         announceBlockedAction('fire-energy-cost', 'Cannot fire. Not enough energy.')
         if (minigunEquippedNow) {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
         }
       } else {
         const playerSpeed = Math.hypot(player.x - previousPlayerX, player.y - previousPlayerY) / Math.max(deltaSeconds, 0.0001)
         const maxMoveSpeed = player.isFlying ? flightSpeedLimit : PLAYER_SPEED
         const speedFraction = Math.min(1, playerSpeed / maxMoveSpeed)
-        const defaultTargetEnemyType = lockUpdate.lockedTarget?.enemyType
+        const tracking = lockModifiers.headTrackingStability * chipLockMultiplier
+          * (computerPart.online && computerPart.integrity > 0 ? computerLockMultiplier : 0.4)
+        const missile = playerWeapon.weaponType === 'missile'
+        const aim = resolveDirectAim(player, lockTargets, collisionWorld, playerWeapon,
+          pilotLock.targetId, lockUpdate.currentTargetId, tracking, minigunEquippedNow,
+          missile ? null : targetLockState.selectedSubsystem)
+        const defaultTargetEnemyType = (missile ? lockUpdate.lockedTarget : aim.target)?.enemyType
         const effectiveWeaponDamagePerShot = getEffectiveWeaponDamagePerShot(playerWeapon, defaultTargetEnemyType)
         const effectiveWeaponSpreadDegrees = Math.max(
           0,
@@ -10419,7 +10341,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
           audio.startMinigunFiringLoop()
           minigunRecoveryDelaySeconds = 0.24
 
-          if (!audio.isMinigunLoopActive()) {
+          if (!minigunSpool.ready(timestampMs)) {
             minigunShotAccumulator = 0
             minigunPendingShots = 0
           } else {
@@ -10450,7 +10372,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
               const minigunPenalty = clampNumber(minigunSustainSeconds / 2.6, 0, 0.6)
               const effectiveStability = Math.max(0.15, (playerWeapon.stability ?? 1) * (1 - (minigunPenalty * 0.65)))
-              const baseAccuracy = Math.max(0.05, playerWeapon.accuracy - (minigunPenalty * 0.32))
+              const baseAccuracy = Math.max(0.05, (aim.accuracy) - (minigunPenalty * 0.32))
               const baseHalfAngle = WEAPON_MAX_CONE_RADIANS * Math.max(0, 1 - baseAccuracy)
               const movementPenaltyFactor = speedFraction <= 0
                 ? 0
@@ -10458,8 +10380,8 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
               const accuracyHalfAngle = baseHalfAngle * (1 + movementPenaltyFactor)
 
               const playerEyeZ = (player.z ?? 0) + PLAYER_HEIGHT
-              const baseYaw = player.angle
-              const basePitch = player.pitch
+              const baseYaw = aim.angle
+              const basePitch = aim.pitch
               let processedShots = 0
 
               for (let shotIndex = 0; shotIndex < processCount; shotIndex += 1) {
@@ -10552,7 +10474,8 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
                     effectiveMinigunDamage,
                     audio,
                     player,
-                    true
+                    true,
+                    targetHit
                   )
                   if (hitResult) {
                     audio.reportMinigunSuppressionImpact({
@@ -10636,6 +10559,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
               minigunPendingShots = Math.max(0, minigunPendingShots - processedShots)
               if (processedShots > 0) {
+                diagnosticHistory.decision('weapons','burst',audio.isMinigunLoopActive() ? 'minigun loop started' : 'minigun loop inactive',pilotLock.targetId)
                 const totalHeatGain = getWeaponHeatPerShot(playerWeapon)
                   * processedShots
                   * Math.max(0, devHeatMultiplier)
@@ -10652,7 +10576,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             })
           }
         } else if (playerWeapon.weaponType === 'missile') {
-          audio.stopMinigunFiringLoop()
+          stopMinigun()
           const lockedTargetId = lockUpdate.lockedTarget?.id ?? null
           if (missileRequiresLock && (!missileLockConfirmed || lockedTargetId === null)) {
             audio.playNegativeActionTone()
@@ -10665,9 +10589,10 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             } // end if fire rate applies
 
             const missilesPerShot = Math.max(1, Math.round(playerWeapon.projectileCount))
-            const effectiveMissileAccuracy = isBronzeLock ? 0 : playerWeapon.accuracy
+            const effectiveMissileAccuracy = aim.accuracy
             for (let missileIndex = 0; missileIndex < missilesPerShot; missileIndex += 1) {
               // Ticket 23: missile routing is always center-mass blast; subsystem routing is intentionally ignored.
+              diagnosticHistory.decision('weapons','missile',playerWeapon.id,lockedTargetId)
               spawnPlayerMissile(
                 combatWorld,
                 player,
@@ -10695,16 +10620,17 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             applyWeaponHeatGain(playerWeapon)
           } // end if missile shot blocked or fired
         } else {
-          audio.stopMinigunFiringLoop()
-          const effectiveDirectFireAccuracy = playerWeapon.accuracy
+          stopMinigun()
+          const effectiveDirectFireAccuracy = aim.accuracy
           audio.fireGunshot(playerWeapon.fireSoundPath)
           updateState.muzzleFlashTimer = MUZZLE_FLASH_DURATION
           if (playerWeapon.fireRateCooldownSeconds > 0) {
             playerFireCooldownSeconds = playerWeapon.fireRateCooldownSeconds
           } // end if fire rate applies
+          diagnosticHistory.decision('weapons','shot',playerWeapon.id,aim.target?.id)
           spawnPlayerBullet(
             combatWorld,
-            player,
+            aim.target ? { ...player, angle: aim.angle, pitch: aim.pitch } /* shot orientation */ : player,
             effectiveWeaponDamagePerShot,
             playerWeapon.bulletSpeed,
             playerWeapon.maxRange,
@@ -10756,6 +10682,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       },
       isFlying: !!player.isFlying
     }
+    frameProbe.mark('weapons')
     const enemyAudioStates = combatRenderForDisplay.tanks.map((tank) => ({
       id: `tank-${tank.id}`,
       type: tank.enemyType,
@@ -10831,9 +10758,10 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         audio.updateFrameAudio(
           deltaSeconds,
           playerAudioState,
-          audioEmitterSlice.slice,
+          prioritizedEnemyAudioStates,
           collisionWorld,
-          sprites
+          sprites,
+          audioEmitterSlice.slice
         )
       }
     })
@@ -10854,6 +10782,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       }
     })
 
+    frameProbe.mark('audio')
     if (awarenessStatusElement) {
       const rateOfFireLabel = playerWeapon.fireRateCooldownSeconds > 0
         ? `${(1 / playerWeapon.fireRateCooldownSeconds).toFixed(2)}/s`
@@ -10863,14 +10792,14 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       const meleeDamage = equippedMeleeWeapon ? getEffectiveMeleeDamagePerSwing() : 0
       const meleeRate = equippedMeleeWeapon?.meleeCooldownSeconds
       const meleeRange = equippedMeleeWeapon?.reach ?? 0
-      if (awarenessWeaponNameElement) awarenessWeaponNameElement.textContent = `${playerWeapon.name} | R: ${meleeName}`
-      if (awarenessWeaponTypeElement) awarenessWeaponTypeElement.textContent = `${playerWeapon.weaponType} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}`
-      if (awarenessWeaponDamageElement) awarenessWeaponDamageElement.textContent = `${rangedDamage} | ${meleeDamage}`
-      if (awarenessWeaponRateElement) awarenessWeaponRateElement.textContent = `${rateOfFireLabel} | ${isReloading ? 'Reloading...' : `${meleeRate?.toFixed(2) ?? '0.00'}s`}`
-      if (awarenessWeaponRangeElement) awarenessWeaponRangeElement.textContent = `${playerWeapon.maxRange.toFixed(1)} | ${meleeRange.toFixed(1)}`
-      if (awarenessWeaponProjectilesElement) awarenessWeaponProjectilesElement.textContent = `${playerWeapon.projectileCount} | reload ${getWeaponReloadCost(playerWeapon)}`
-      if (awarenessWeaponSpreadElement) awarenessWeaponSpreadElement.textContent = `${playerWeapon.spreadDegrees.toFixed(1)}°`
-      if (awarenessWeaponAccuracyElement) awarenessWeaponAccuracyElement.textContent = `${(playerWeapon.accuracy * 100).toFixed(1)}%`
+      if (awarenessWeaponNameElement) updateHudText(awarenessWeaponNameElement, `${playerWeapon.name} | R: ${meleeName}`)
+      if (awarenessWeaponTypeElement) updateHudText(awarenessWeaponTypeElement, `${playerWeapon.weaponType} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}`)
+      if (awarenessWeaponDamageElement) updateHudText(awarenessWeaponDamageElement, `${rangedDamage} | ${meleeDamage}`)
+      if (awarenessWeaponRateElement) updateHudText(awarenessWeaponRateElement, `${rateOfFireLabel} | ${isReloading ? 'Reloading...' : `${meleeRate?.toFixed(2) ?? '0.00'}s`}`)
+      if (awarenessWeaponRangeElement) updateHudText(awarenessWeaponRangeElement, `${playerWeapon.maxRange.toFixed(1)} | ${meleeRange.toFixed(1)}`)
+      if (awarenessWeaponProjectilesElement) updateHudText(awarenessWeaponProjectilesElement, `${playerWeapon.projectileCount} | reload ${getWeaponReloadCost(playerWeapon)}`)
+      if (awarenessWeaponSpreadElement) updateHudText(awarenessWeaponSpreadElement, `${playerWeapon.spreadDegrees.toFixed(1)}°`)
+      if (awarenessWeaponAccuracyElement) updateHudText(awarenessWeaponAccuracyElement, `${(playerWeapon.accuracy * 100).toFixed(1)}%`)
     } // end if weapon info element exists
 
     if (sonarStatusElement) {
@@ -10878,28 +10807,28 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       const destinationLabel = destinationPoi
         ? `${destinationPoi.name}, ${Math.hypot(destinationPoi.position.x - player.x, destinationPoi.position.y - player.y).toFixed(1)}`
         : 'None'
-      if (sonarCoordinatesElement) sonarCoordinatesElement.textContent = `X ${centered.x.toFixed(1)}, Y ${centered.y.toFixed(1)}`
-      if (sonarRadarRangeElement) sonarRadarRangeElement.textContent = AUDIO_NAVIGATION_CONFIG.radarDetectionRange.toFixed(0)
-      if (sonarDestinationElement) sonarDestinationElement.textContent = destinationLabel
+      if (sonarCoordinatesElement) updateHudText(sonarCoordinatesElement, `X ${centered.x.toFixed(1)}, Y ${centered.y.toFixed(1)}`)
+      if (sonarRadarRangeElement) updateHudText(sonarRadarRangeElement, AUDIO_NAVIGATION_CONFIG.radarDetectionRange.toFixed(0))
+      if (sonarDestinationElement) updateHudText(sonarDestinationElement, destinationLabel)
     } // end if coordinate/radar/destination element exists
 
     const hpPercent = Math.max(0, Math.min(100, Math.round((player.hp / Math.max(1, player.maxHp)) * 100)))
     const epPercent = Math.max(0, Math.min(100, Math.round((player.ep / Math.max(1, player.maxEp)) * 100)))
     const heatPercent = Math.max(0, Math.min(100, Math.round((devCurrentHeat / Math.max(1, devMaxHeat)) * 100)))
     if (playerNameElement) {
-      playerNameElement.textContent = player.name
+      updateHudText(playerNameElement, player.name)
     } // end if player name element exists
     if (hpBarLabelElement) {
-      hpBarLabelElement.textContent = `${Math.round(player.hp)} / ${Math.round(player.maxHp)}`
+      updateHudText(hpBarLabelElement, `${Math.round(player.hp)} / ${Math.round(player.maxHp)}`)
     } // end if HP label element exists
     if (epBarLabelElement) {
-      epBarLabelElement.textContent = `${Math.round(player.ep)} / ${Math.round(player.maxEp)}`
+      updateHudText(epBarLabelElement, `${Math.round(player.ep)} / ${Math.round(player.maxEp)}`)
     } // end if EP label element exists
     if (heatBarLabelElement) {
-      heatBarLabelElement.textContent = `${Math.round(devCurrentHeat)} / ${Math.round(devMaxHeat)}`
+      updateHudText(heatBarLabelElement, `${Math.round(devCurrentHeat)} / ${Math.round(devMaxHeat)}`)
     } // end if heat label element exists
     if (ammoResourceLabelElement) {
-      ammoResourceLabelElement.textContent = `${Math.round(getUniversalAmmoResource())} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}${isReloading ? ' | RELOADING' : ''}`
+      updateHudText(ammoResourceLabelElement, `${Math.round(getUniversalAmmoResource())} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}${isReloading ? ' | RELOADING' : ''}`)
     } // end if universal ammo label exists
     if (hpBarFillElement instanceof HTMLElement) {
       hpBarFillElement.style.width = `${hpPercent}%`
@@ -10913,6 +10842,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
 
     updateRuntimeDebugOverlay()
 
+    frameProbe.mark('hud')
     previousPlayerX = player.x
     previousPlayerY = player.y
     previousPlayerZ = player.z ?? 0
@@ -10944,6 +10874,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       tanks: combatRender.tanks
     })
 
+    frameProbe.finish()
     requestAnimationFrame(gameLoop)
   } // end function gameLoop
 

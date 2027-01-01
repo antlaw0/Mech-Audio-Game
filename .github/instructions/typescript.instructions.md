@@ -4,7 +4,7 @@ applyTo: "**/*.ts,**/*.tsx,**/*.js,**/*.mjs"
 
 # TypeScript and JavaScript Instructions
 
-- Follow `AI_CONTEXT.md` and `.github/copilot-instructions.md`.
+- Follow `AGENTS.md` and `.github/copilot-instructions.md`.
 - Preserve existing module style and naming.
 - Use explicit types for exported APIs.
 - Prefer `unknown` over `any` at untrusted boundaries.
