@@ -1,3 +1,4 @@
+import type { TargetingCue } /* audio feedback */ from './targeting-feedback.js'
 export type PlayerFlightState = 'grounded' | 'ascending' | 'airborne' | 'descending'
 import { type WorldCollisionWorld } from './world-collision.js'
 import type { WeaponMountSlot } from '../data/parts/types.js'
@@ -205,14 +206,7 @@ export interface FrontBackSpatialSettings {
 
 export interface TargetLockState {
   currentTargetId: number | null
-  lockProgress: number
   targetScore: number
-  isTargetInLockBox: boolean
-  centerError: number
-  horizontalOffset: number
-  lockRateMultiplier: number
-  retainedTargetId: number | null
-  retentionActive: boolean
   selectedSubsystem: string | null
 } // end interface TargetLockState
 
@@ -498,17 +492,9 @@ export interface AudioController {
   playLockLostChirp: () => void
   playMissileLockTone: () => void
   playMissileLockConfirmTone: () => void
-  updateTargetLockProgressAudio: (
-    deltaSeconds: number,
-    isTargetInLockBox: boolean,
-    lockProgress: number,
-    maxLockProgress: number,
-    centerError: number,
-    horizontalOffset: number,
-    lockRateMultiplier: number,
-    targetPos?: WorldPosition
-  ) => void
-  resetTargetLockProgressAudio: () => void
+  playTargetLockTransitionChirp: (acquired: boolean) => void
+  updateTargetGuidance: (dt: number, cue: TargetingCue | null, locked: boolean) => void
+  resetTargetGuidance: () => void
   playNegativeActionTone: () => void
   playUiCue: (soundPath: string) => void
   playExplosion: (

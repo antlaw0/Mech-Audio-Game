@@ -33,7 +33,8 @@ export function stepPilotLock(
   } // end if toggle requested
   if (state.targetId === null) return null
   state.unavailableSeconds = selectedVisible ? 0 : state.unavailableSeconds + Math.max(0, deltaSeconds)
-  if (!selectedExists || state.unavailableSeconds >= retentionSeconds) {
+  // Repeated fractional frame durations can fall just below the boundary at 120 Hz.
+  if (!selectedExists || state.unavailableSeconds + 1e-9 >= retentionSeconds) {
     state.targetId = null
     state.unavailableSeconds = 0
     return 'lost'

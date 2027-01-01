@@ -1,7 +1,33 @@
 # Targeting redesign and Dynamic Pilot-Machine Cooperation
 
 Decision date: 2026-12-30; control amendment: 2026-12-31  
-Status: Accepted design; initial T1 tracking and keypad foundations implemented, pending Windows manual playtest. T2–T5 remain incomplete.
+Status: Anthony confirmed targeting and keypad switching. Anthony reported improved T3 balance. Anthony reported T4 working and approved T5. Automated integration checks passed. Live acceptance is pending.
+
+### T5 integration evidence
+
+Local working tree on `fix/keypad-targeting`, base `b9a780aa457046ad5a13dc918a85f99576f45529`. See SESSION_NOTES.md for the working snapshot. The base commit alone does not include these changes.
+
+- Guidance previously considered eight out of thirteen active enemies and chose ID 1 while firing chose ID 13. Both now score the full active roster. The selector skips visibility traces for candidates that cannot beat an already visible leader. Ties favor the existing candidate, then the lower ID. Pilot lock excludes other identities even during cover grace.
+- Seven tests in `tests/targeting-integration.test.ts` exercise the striker, bruiser, tank, helicopter and dummy. Checks include an arm disable, retreat and strafe with a closer contact, cover and reacquisition, roster reversal, and 0.75-second grace at 20, 60 and 120 FPS. A simulated walker turning at 0.3 radians per second lagged a crossing bearing moving at 0.8 radians per second. At 2 radians per second the walker finished within one degree. These are synthetic turn rates.
+- Automated full verification passed 27 test files, 101 runtime modules and 41 parts. All 12 isolated scenarios passed. The existing missile blast regression includes nearby enemies and a wall. No further damage or dispersion tuning was needed.
+- Headless Chrome 159.0.8154.113, muted, no assistive technology. A dummy retained the selected shoulder across a pistol to minigun switch. The HUD showed recovery on firing, 94 percent health after a six-damage hit, and manual control on release. Speech text was observed. Audible playback was not evaluated.
+- Pending Windows playtest with run.bat, NVDA and normal audio. Engage a group, switch weapons, retreat while locked, break sight and reacquire. Check a guided blast near exposed and covered enemies. Verify warning priority, elevation cues, pause and resume. Record audio setup and any failures before promotion.
+
+### T4 listening guide
+
+- A rising pair marks explicit acquisition. A falling pair marks release. Three falling notes mark loss. Merely switching weapons or finding a candidate does not change the pilot mode.
+- Follow the steady tone left or right. Aim up for a higher tone or down for a lower tone. The reference pitch is 440 Hz. Short pulses get faster toward center. Their higher pitch distinguishes pilot lock from manual control. These cues describe center alignment and weapon availability, not the probability of a hit.
+- Reloads, cooldown, spin-up, energy, ammo, offline mounts, melee dashes, overheat and missile acquisition can interrupt pulses. Incoming warnings take priority. Existing aim assist and enemy audio settings control the guidance. Read the exact state with diagnostics.export targeting.
+- Garage weapon cards show resolved accuracy rating, range and stability. Compare these with arm precision, ground or flight stability, computer, sensor and head stats. No new equipment fields are required.
+- Test acquire, navigate, switch weapons, fire, reload and release by sound. Break sight briefly and then beyond the grace period. Check warnings, pause and resume, shutdown, component loss and speech overlap with NVDA.
+
+### T3 balance under test
+
+- Manual direct fire aims at the eligible target throughout the weapon lockbox and leads moving targets without rotating the chassis. Visibility, range and angular limits still apply. With no eligible target the weapon fires along the pilot’s aim.
+- Both modes retain the same spread penalty for misalignment. At baseline tracking it increases between 2 and 9 degrees, then stays at its maximum. Only locked fire uses that curve to limit directional correction while the mech turns. Lock grants no damage multiplier.
+- Weapon accuracy controls angular dispersion. It is not a probability of hitting. Range, alignment, target motion, head, computer, sensors, arm accuracy, core stability and the active movement platform affect dispersion. Shooter speed, including vertical movement, widens the cone according to stability. Individual pellets retain their own spread.
+- Direct damage is full through half effective range and falls linearly to half damage at 1.5 times effective range, rounded at impact. Minigun rays and ballistic rounds use actual hit distance. Missile and rocket blasts use authored damage and radial falloff. Melee is unchanged by this balance pass.
+- The basic pistol is tuned for five unmodified close hits on a 30 HP tank. Check the catalog for tuning values. Treat these as playtest targets.
 Scope: Mech Audio's real-time test-map combat. This document specifies intended behavior, not current implementation.
 
 ## 1. Why change the system?

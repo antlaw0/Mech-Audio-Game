@@ -4,7 +4,10 @@ import { createMinigunSpool, createPistolReloadDefinition, prepareReload } /* ti
 
 test('minigun spins up independently of playback and restarts on release', () => {
   const spool = createMinigunSpool()
+  assert.equal(spool.spinning(0), false)
   assert.equal(spool.ready(100), false)
+  assert.equal(spool.spinning(1878), true)
+  assert.equal(spool.spinning(1879), false)
   assert.equal(spool.ready(1878), false)
   assert.equal(spool.ready(1879), true)
   assert.equal(spool.ready(3000), true)

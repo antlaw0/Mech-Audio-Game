@@ -49,7 +49,6 @@ export interface UpdateState {
 
 export interface PitchAssistContext {
   hasTargetLock: boolean
-  lockRefiningActive: boolean
   targetElevationOffset: number
 } // end interface PitchAssistContext
 
@@ -199,7 +198,6 @@ export function updateFrame(environment: UpdateEnvironment, deltaSeconds: number
   const targetElevationOffset = pitchAssistContext?.targetElevationOffset ?? 0
   const hasSignificantTargetElevation = Math.abs(targetElevationOffset) >= PITCH_ASSIST_CONFIG.significantTargetElevationRadians
   const springSuppressed = !!pitchAssistContext?.hasTargetLock
-    || !!pitchAssistContext?.lockRefiningActive
     || hasSignificantTargetElevation
   const springSuppressionMultiplier = springSuppressed
     ? clamp(PITCH_ASSIST_CONFIG.springSuppressedMultiplier, 0.05, 1)

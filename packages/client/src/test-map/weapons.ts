@@ -123,7 +123,7 @@ const buildWeaponDefinition = (definition: PartDefinition, index: number): Playe
   const lockOnTimeMs = weaponType === 'missile' ? MISSILE_DEFAULT_LOCK_ON_TIME_MS : 0
   const trackingRating = weaponType === 'missile' ? MISSILE_DEFAULT_TRACKING_RATING : 0
   const explosionRadius = weaponType === 'missile' ? MISSILE_DEFAULT_EXPLOSION_RADIUS : (projectileType === 'laserBeam' ? 1.2 : 0)
-  const explosionDamage = weaponType === 'missile' ? MISSILE_DEFAULT_EXPLOSION_DAMAGE : (projectileType === 'laserBeam' ? Math.max(0, definition.damagePerShot ?? 0) : 0)
+  const explosionDamage = weaponType === 'missile' ? (definition.damagePerShot ?? MISSILE_DEFAULT_EXPLOSION_DAMAGE) : (projectileType === 'laserBeam' ? Math.max(0, definition.damagePerShot ?? 0) : 0)
 
   return {
     id: definition.id,

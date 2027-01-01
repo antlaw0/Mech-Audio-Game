@@ -24,7 +24,7 @@ Ownership means a value or behavior has one authoritative home. Consumers may di
 | Input bindings | `packages/client/src/test-map/controls.ts` | Input and UI | Do not create a parallel keyboard-binding system. |
 | Editable focus protection | `packages/client/src/test-map/keyboard-focus.ts` | Input handlers and overlays | All global shortcuts must respect this boundary. |
 | Combat simulation | `packages/client/src/test-map/combat-ecs.ts` | Runtime, rendering, targeting, audio | Own combat entities, projectiles, hits, and damage state. |
-| Target locking | `packages/client/src/test-map/target-lock.ts` | Runtime and audio guidance | Own acquisition and lock progression. |
+| Target locking | `packages/client/src/test-map/target-lock.ts` | Runtime and audio guidance | Score visible candidates for guidance and discharge. `pilot-lock.ts` owns explicit selection, release and visibility grace. |
 | Collision and traces | `packages/client/src/test-map/world-collision.ts` | Movement, combat, audio, targeting | Own authoritative spatial obstruction queries. |
 | Chunk coordinate math | `packages/client/src/test-map/chunk-coordinates.ts` | World streaming | Reuse these helpers rather than creating new boundary formulas. |
 | Streaming lifecycle | `packages/client/src/test-map/world-streaming.ts` | Runtime, renderer, collision | Own active/dormant/unloaded transitions and diagnostics. |

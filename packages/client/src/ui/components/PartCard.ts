@@ -105,13 +105,13 @@ const getCategoryStats = (category: PartCategory): string[] => {
     case 'ThermalRegulator':
       return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'heatDissipation', 'heatCapacity', 'emergencyCooling']
     case 'LeftArm':
-      return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'meleeDamage']
+      return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'accuracy', 'meleeDamage']
     case 'RightArm':
       return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'accuracy']
     case 'Utility1':
       return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'sensorStrength']
     case 'Utility2':
-      return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'liftCapacity', 'speedModifier', 'energyUse']
+      return ['currentIntegrity', 'armorValue', 'weight', 'PDEF', 'EDEF', 'energyDrain', 'liftCapacity', 'flightStability', 'speedModifier', 'energyUse']
     case 'GroundMobility':
       return ['currentIntegrity', 'armorValue', 'weight', 'ratedLoad', 'PDEF', 'EDEF', 'energyDrain', 'speedModifier', 'stability', 'energyUse']
     case 'HandWeapon':
@@ -123,6 +123,8 @@ const getCategoryStats = (category: PartCategory): string[] => {
         'EDEF',
         'energyDrain',
         'damagePerShot',
+        'accuracy',
+        'effectiveRange',
         'fireRateCooldownSeconds',
         'projectileCount',
         'spreadDegrees',
@@ -150,6 +152,8 @@ const getCategoryStats = (category: PartCategory): string[] => {
         'EDEF',
         'energyDrain',
         'damagePerShot',
+        'accuracy',
+        'effectiveRange',
         'fireRateCooldownSeconds',
         'projectileCount',
         'spreadDegrees',
@@ -221,7 +225,11 @@ export const createPartCard = (model: PartCardViewModel): HTMLElement => {
       return
     }
     const term = document.createElement('dt')
-    term.textContent = PART_STAT_LABELS[statKey] ?? statKey
+    const arm = model.category === 'LeftArm' || model.category === 'RightArm'
+    term.textContent = statKey === 'accuracy' ? (arm ? 'Arm precision multiplier' : 'Accuracy rating (higher reduces spread)')
+      : statKey === 'effectiveRange' ? 'Effective range (units)'
+      : statKey === 'damagePerShot' && (model.stats.projectileCount ?? 1) > 1 ? 'Damage per projectile'
+      : PART_STAT_LABELS[statKey] ?? statKey
     const value = document.createElement('dd')
     value.textContent = formatStatValue(statValue)
     statList.appendChild(term)

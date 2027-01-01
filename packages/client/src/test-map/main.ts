@@ -1,6 +1,7 @@
 import { traceBody } /* shared hit geometry */ from './component-damage.js'
 import { navigateSubsystem, describeSelection, type AimCommand } /* locked controls */ from './subsystem-navigation.js'
-import { resolveDirectAim } /* shared weapon aim */ from './direct-aim.js'
+import { targetingCue, weaponReadiness } /* live weapon feedback */ from './targeting-feedback.js'
+import { directDamage, resolveDirectAim, resolveFiringPlatform } /* shared weapon aim */ from './direct-aim.js'
 import { frameProbe, measureFrame, reportTiming } /* local diagnostics */ from './playtest-timing.js'
 import { createMinigunSpool } /* mechanical spin-up */ from './weapon-timing.js'
 import {
@@ -412,6 +413,8 @@ function startTestMap(): void {
   const awarenessWeaponProjectilesElement = document.getElementById('awarenessWeaponProjectiles')
   const awarenessWeaponSpreadElement = document.getElementById('awarenessWeaponSpread')
   const awarenessWeaponAccuracyElement = document.getElementById('awarenessWeaponAccuracy')
+  const awarenessTargeting = document.getElementById('awarenessTargeting')
+  const awarenessReadiness = document.getElementById('awarenessReadiness')
   const sonarCoordinatesElement = document.getElementById('sonarCoordinates')
   const sonarRadarRangeElement = document.getElementById('sonarRadarRange')
   const sonarDestinationElement = document.getElementById('sonarDestination')
@@ -774,8 +777,8 @@ function startTestMap(): void {
   const pilotLock = createPilotLockState()
   const navigationQueue: AimCommand[] = []
   const targetingStatus = document.getElementById('targetingStatus')
-  let devLastKnownLockTargetName = 'None'
-  let devTargetLockMaxProgress = 100
+  let devAimError: number | null = null
+  let devReadiness = 'No active weapon'
   let devEnemyCount = 0
   let devProjectileCount = 0
   let isRuntimeDebugOverlayVisible = false
@@ -841,11 +844,8 @@ function startTestMap(): void {
   let audioScheduleEventToken = 0
   let previousTargetingHotState = false
   let previousTargetCount = 0
-  let targetRefinementSliceCursor = 0
   let ambienceSliceCursor = 0
-  let pitchAssistLockRefiningActive = false
   let pitchAssistTargetElevationOffset = 0
-  let previousPitchAssistLockProgress = 0
   let currentTargetId: number | null = null
   let lastAnnouncedTargetId: number | null = null
   let pendingTargetId: number | null = null
@@ -901,6 +901,8 @@ function startTestMap(): void {
     flightType?: string
     rotorCount?: number
     verticalTakeoffTime?: number
+    damagePerShot?: number
+    stability?: number
     flightStability?: number
     speedModifier?: number
     terrainMultiplier?: number
@@ -1826,6 +1828,9 @@ function startTestMap(): void {
   } // end function applyPartEffectsWithDiagnostics
 
   const getEffectiveWeaponDamagePerShot = (weapon: PlayerWeaponDefinition, targetEnemyType?: string): number => {
+    const mount = devParts.get(activeRangedSlot)
+    const base = mount?.partId === weapon.id ? PLAYER_WEAPON_DEFINITIONS.find(item => item.id === weapon.id) : undefined
+    const damageScale = base && mount?.damagePerShot !== undefined ? mount.damagePerShot / base.damagePerShot : 1
     const targetByWeaponType: Record<PlayerWeaponDefinition['weaponType'], PartEffectModifier['target']> = {
       ballistic: 'weaponDamageBallistic',
       energy: 'weaponDamageEnergy',
@@ -1834,7 +1839,7 @@ function startTestMap(): void {
     return Math.max(
       1,
       applyPartEffectsWithDiagnostics(
-        weapon.damagePerShot,
+        weapon.damagePerShot * damageScale,
         targetByWeaponType[weapon.weaponType],
         getPartEffectRuntimeContext({ currentWeaponType: weapon.weaponType, targetEnemyType }),
         `weapon.damage.${weapon.id}`
@@ -2008,7 +2013,6 @@ function startTestMap(): void {
       missileLockTargetId = null
       missileLockConfirmed = false
       missileLockToneTimerSeconds = 0
-      audio.playLockLostChirp()
     }
   } // end function syncActiveCombatLoadout
 
@@ -2068,7 +2072,6 @@ function startTestMap(): void {
     missileLockTargetId = null
     missileLockConfirmed = false
     missileLockToneTimerSeconds = 0
-    audio.playLockLostChirp()
     if ('speechSynthesis' in window) {
       const utterance = new SpeechSynthesisUtterance(playerWeapon.name)
       utterance.rate = 1
@@ -4193,19 +4196,7 @@ function startTestMap(): void {
   spawnEnemyAtPosition(combatWorld, 268, 496, 'striker')
 
   const targetLockState = createTargetLockState()
-  let latestLockUpdate: TargetLockUpdate = {
-    justLocked: false,
-    justLost: false,
-    switchedTarget: false,
-    lockedTarget: null,
-    currentTargetId: null,
-    lockProgress: 0,
-    targetScore: 0,
-    isTargetInLockBox: false,
-    centerError: 1,
-    horizontalOffset: 0,
-    lockRateMultiplier: 0
-  }
+  let latestLockUpdate: TargetLockUpdate = { currentTargetId: null, switchedTarget: false, lockedTarget: null } // end initial candidate
   let latestCombatRender = getCombatRenderState(combatWorld)
 
   const getDashTargetById = (targetId: number | null): TargetableEnemyRender | null => {
@@ -4280,38 +4271,17 @@ function startTestMap(): void {
       pilotLock.unavailableSeconds = 0
     } // end if full target lock reset
     targetLockState.currentTargetId = null
-    targetLockState.lockProgress = 0
     targetLockState.targetScore = 0
-    targetLockState.isTargetInLockBox = false
-    targetLockState.centerError = 1
-    targetLockState.horizontalOffset = 0
-    targetLockState.lockRateMultiplier = 0
-    targetLockState.retainedTargetId = null
-    targetLockState.retentionActive = false
     if (!preservePilotLock || pilotLock.targetId === null) {
       targetLockState.selectedSubsystem = null
       navigationQueue.length = 0
     } // end release or full reset
     devTargetLockedId = null
     devTargetLockedName = 'None'
-    devLastKnownLockTargetName = 'None'
-    devTargetLockMaxProgress = 100
-    latestLockUpdate = {
-      justLocked: false,
-      justLost: false,
-      switchedTarget: false,
-      lockedTarget: null,
-      currentTargetId: null,
-      lockProgress: 0,
-      targetScore: 0,
-      isTargetInLockBox: false,
-      centerError: 1,
-      horizontalOffset: 0,
-      lockRateMultiplier: 0
-    }
-    pitchAssistLockRefiningActive = false
+    devAimError = null
+    devReadiness = 'No solution'
+    latestLockUpdate = { currentTargetId: null, switchedTarget: false, lockedTarget: null } // end empty candidate
     pitchAssistTargetElevationOffset = 0
-    previousPitchAssistLockProgress = 0
     currentTargetId = null
     lastAnnouncedTargetId = null
     pendingTargetId = null
@@ -4319,7 +4289,7 @@ function startTestMap(): void {
     targetAnnouncementCooldowns.clear()
     activeTargetTypeCounts.clear()
     activeAnnouncementTargets.clear()
-    audio.resetTargetLockProgressAudio()
+    audio.resetTargetGuidance()
   } // end function resetTargetLockState
 
   let lastTimeMs = 0
@@ -4883,6 +4853,8 @@ function startTestMap(): void {
       flightType: typeof safeSource.flightType === 'string' ? safeSource.flightType : undefined,
       rotorCount: safeSource.rotorCount === undefined ? undefined : readNumber(safeSource.rotorCount, 1),
       verticalTakeoffTime: safeSource.verticalTakeoffTime === undefined ? undefined : readNumber(safeSource.verticalTakeoffTime, 0),
+      damagePerShot: safeSource.damagePerShot === undefined ? undefined : readNumber(safeSource.damagePerShot, 1),
+      stability: safeSource.stability === undefined ? undefined : readNumber(safeSource.stability, 1),
       flightStability: safeSource.flightStability === undefined ? undefined : readNumber(safeSource.flightStability, 1),
       speedModifier: safeSource.speedModifier === undefined ? undefined : readNumber(safeSource.speedModifier, 1),
       terrainMultiplier: safeSource.terrainMultiplier === undefined ? undefined : readNumber(safeSource.terrainMultiplier, 1),
@@ -5598,6 +5570,7 @@ const applyMovementArchetypeToPart = (
         flightType: resolved.flightType,
         rotorCount: resolved.rotorCount,
         verticalTakeoffTime: resolved.verticalTakeoffTime,
+        stability: resolved.stability,
         flightStability: resolved.flightStability,
         speedModifier: resolved.speedModifier,
         energyUse: resolved.energyUse,
@@ -5672,6 +5645,8 @@ const applyMovementArchetypeToPart = (
         PDEF: resolvedWeapon.PDEF,
         EDEF: resolvedWeapon.EDEF,
         energyDrain: resolvedWeapon.energyDrain,
+        damagePerShot: resolvedWeapon.damagePerShot,
+        stability: resolvedWeapon.stability,
         accuracy: resolvedWeapon.accuracy,
         passiveBonuses: [...(weaponDefinition.passiveBonuses ?? [])],
         activeAbilities: [...(weaponDefinition.activeAbilities ?? [])]
@@ -5823,8 +5798,7 @@ if (predictedWeight > groundRatedLoad ) {
     const utterance = new SpeechSynthesisUtterance(getSpokenTargetName(target))
     utterance.rate = 1.05
     utterance.pitch = 1
-    window.speechSynthesis.cancel()
-    window.speechSynthesis.speak(utterance)
+    if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) window.speechSynthesis.speak(utterance)
   } // end function speakTargetIdentity
 
   const evaluateTargetAnnouncement = (targetId: number): void => {
@@ -5967,10 +5941,11 @@ const groundRatedLoad = getDevPartState('Movement')?.ratedLoad ?? 0
       `Grounded: ${player.flightState === 'grounded' ? 'true' : 'false'}`,
       `Flying: ${player.isFlying ? 'true' : 'false'}`,
       `Boosting: ${player.isBoosting ? 'true' : 'false'}`,
-      `Target Locked: ${devTargetLockedId === null ? 'false' : `true (id ${devTargetLockedId})`}`,
-      `Target Name: ${devTargetLockedName}`,
-      `Target Progress: ${targetLockState.lockProgress.toFixed(1)}%`,
-      `Target Progress Value: ${targetLockState.lockProgress.toFixed(2)} / ${devTargetLockMaxProgress.toFixed(2)}`,
+      pilotLock.targetId === null ? 'Manual control' : 'Target lock engaged, ID ' + pilotLock.targetId,
+      'Target name: ' + devTargetLockedName,
+      'Selection: ' + (targetLockState.selectedSubsystem ?? 'General'),
+      'Aim error: ' + (devAimError === null ? 'No solution' : devAimError.toFixed(1) + ' degrees'),
+      'Weapon: ' + playerWeapon.name + ', ' + devReadiness,
       `Target Score: ${targetLockState.targetScore.toFixed(3)}`,
       targetDistance !== null ? `Target Distance: ${targetDistance.toFixed(2)} m` : 'Target Distance: N/A',
       '',
@@ -6439,7 +6414,7 @@ return [
       }
     },
     'aimAssist.enabled': {
-      description: 'Aim assist enabled flag.',
+      description: 'Toggle aim direction tones and weapon readiness pulses. Does not change shot accuracy.',
       helpPath: ['Gameplay', 'Aim Assist'],
       get: () => audio.isAimAssistEnabled(),
       set: (rawValue) => {
@@ -8523,7 +8498,8 @@ return [
         heat: devCurrentHeat.toFixed(1) + '/' + devMaxHeat + ' ' + devHeatState,
         weapon: playerWeapon.id + ' ammo ' + playerWeapon.ammoInClip + '/' + playerWeapon.clipSize,
         parts: Array.from(devParts, ([slot,part]) => slot + ' ' + part.partId + ' ' + part.integrity + '/' + part.maxIntegrity + (part.online ? ' online' : ' offline')),
-        target: (pilotLock.targetId ?? 'manual') + ' subsystem ' + (targetLockState.selectedSubsystem ?? 'general') + ' unavailable seconds ' + pilotLock.unavailableSeconds.toFixed(2),
+        target: (pilotLock.targetId ?? 'manual') + ' subsystem ' + (targetLockState.selectedSubsystem ?? 'general') + ' unavailable seconds ' + pilotLock.unavailableSeconds.toFixed(2)
+          + ' aim error ' + (devAimError === null ? 'unavailable' : devAimError.toFixed(1) + ' degrees') + ' weapon ' + devReadiness,
         enemies: latestCombatRender.tanks.filter(enemy => enemy.alive).map(enemy => enemy.id + ' ' + enemy.enemyType + ' hp ' + enemy.health),
         cargo: cargoInventory.getStacks().length + ' stacks, weight ' + cargoInventory.getCargoWeight().toFixed(2),
         events, errors:diagnosticHistory.errors
@@ -9300,7 +9276,6 @@ return [
       missileLockTargetId = null
       missileLockConfirmed = false
       missileLockToneTimerSeconds = 0
-      audio.playLockLostChirp()
     } // end if directional snap requested
 
     const movementDeltaSeconds = deltaSeconds
@@ -9395,7 +9370,7 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
     const togglePilotLock = input.targetLockTogglePending && (!dashActive || pilotLock.targetId !== null) && !isDebugFpsModeEnabled && player.hp > 0
     input.targetLockTogglePending = false
     const pilotCandidate = togglePilotLock && pilotLock.targetId === null
-      ? updateTargetLock(createTargetLockState(), player, [...pilotTargets].sort((a, b) => a.id - b.id),
+      ? updateTargetLock({ ...targetLockState } /* preserve manual candidate preference */, player, pilotTargets,
         collisionWorld, playerWeapon.lockOnRange, playerWeapon.horizontalLockAngle, playerWeapon.verticalLockAngle).lockedTarget
       : null
     const selectedVisible = selectedPilotTarget !== undefined && visibleForPilot(selectedPilotTarget)
@@ -9403,18 +9378,23 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
       selectedPilotTarget !== undefined && !isDebugFpsModeEnabled && player.hp > 0,
       selectedVisible, deltaSeconds)
     if (pilotLockEvent !== null) {
+      const identity = pilotCandidate ? getSpokenTargetName(pilotCandidate) : ''
       resetTargetLockState(true)
       navigationQueue.length = 0
       targetLockState.selectedSubsystem = null
       input.turnLeft = input.turnRight = input.lookUp = input.lookDown = false
       input.pitchResetPending = false
-      const message = lockNotice(pilotLockEvent)
+      const message = pilotLockEvent === 'acquired' && pilotCandidate
+        ? lockNotice(pilotLockEvent) + ' ' + identity : lockNotice(pilotLockEvent)
       const reason = pilotLockEvent === 'lost'
         ? (!selectedPilotTarget ? 'target removed' : player.hp <= 0 ? 'pilot destroyed' : isDebugFpsModeEnabled ? 'debug mode' : 'visibility or range timeout')
         : pilotLockEvent === 'unavailable' ? 'no eligible candidate' : 'pilot toggle'
       diagnosticHistory.decision('targeting',pilotLockEvent,reason,pilotLock.targetId ?? priorPilotId)
       announceTargeting(message)
-      if (pilotLockEvent === 'lost' || pilotLockEvent === 'released') audio.playLockLostChirp()
+      if (pilotLockEvent === 'acquired' || pilotLockEvent === 'released') {
+        audio.playTargetLockTransitionChirp(pilotLockEvent === 'acquired')
+      } // end explicit transition
+      if (pilotLockEvent === 'lost') audio.playLockLostChirp()
       if (pilotLockEvent === 'unavailable') audio.playNegativeActionTone()
     } // end if pilot lock transition
     const trackedTarget = pilotLock.targetId === null ? null : pilotCandidate ?? selectedPilotTarget
@@ -9536,7 +9516,6 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
         automaticAim,
         pitchAssistContext: {
           hasTargetLock: pilotLock.targetId !== null,
-          lockRefiningActive: pilotLock.targetId !== null && pitchAssistLockRefiningActive,
           targetElevationOffset: pilotLock.targetId !== null ? pitchAssistTargetElevationOffset : 0
         }, // end pitch assist context
         collisionWorld,
@@ -9647,7 +9626,8 @@ const movementWeightFactor = calculateWeightFactor(effectiveTotalWeight, movemen
             player,
             getEffectiveMeleeDamagePerSwing(dashTargetEnemyType),
             dashStrikeRange,
-            dashStrikeConeAngle
+            dashStrikeConeAngle,
+            collisionWorld
           )
           if (meleeHitCount > 0) {
             audio.playMeleeHitSoundAfterSwing(
@@ -10031,10 +10011,6 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     const headPart = getDevPartState('Head')
     const computerPart = getDevPartState('Computer')
     const utilityPart = getDevPartState('Utility1')
-    const isMinigunEquipped = playerWeapon.id === 'basic.minigun'
-    const minigunStabilityPenalty = isMinigunEquipped
-      ? clampNumber(minigunSustainSeconds / 2.8, 0, 0.55)
-      : 0
     const normalizedHeadRange = Math.max(0.4, (headPart.range ?? 100) / 100)
     const headTrackingStabilityBase = Math.max(0.4, normalizedHeadRange * 0.95)
     const computerLockMultiplier = Math.max(0.4, computerPart.lockOn ?? 1)
@@ -10045,23 +10021,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
     }, 0)
     const chipLockMultiplier = 1 + (Math.min(4, lockChipCount) * 0.06)
     const isHeadOperational = isDevPartOperational('Head')
-    const maxLockProgress = 100
-    const lockGainMultiplier = (isHeadOperational ? 1 : 0.4) * (1 - (minigunStabilityPenalty * 0.55))
-
-    const lockModifiers = {
-      deltaSeconds,
-      headLockAcquisition: normalizedHeadRange,
-      headTrackingStability: isHeadOperational ? headTrackingStabilityBase : (headTrackingStabilityBase * 0.55),
-      computerProcessorSpeed: computerLockMultiplier,
-      computerLockRetention: computerLockMultiplier,
-      chipLockMultiplier,
-      ecmResistance: utilitySensorStrength,
-      lockGainMultiplier
-    }
-
-    const lockCandidatesPerSlice = lockTargets.length > 24 ? 10 : lockTargets.length > 12 ? 8 : lockTargets.length
-    const lockCandidateSlice = sliceWrapped(lockTargets, targetRefinementSliceCursor, lockCandidatesPerSlice)
-    targetRefinementSliceCursor = lockCandidateSlice.nextCursor
+    const headTrackingStability = isHeadOperational ? headTrackingStabilityBase : headTrackingStabilityBase * 0.55
 
     updateScheduler.runTask({
       id: 'targeting.refinement',
@@ -10074,24 +10034,24 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         latestLockUpdate = updateTargetLock(
           targetLockState,
           player,
-          pilotLock.targetId === null ? lockCandidateSlice.slice : lockTargets.filter(target => target.id === pilotLock.targetId),
+          lockTargets,
           collisionWorld,
           playerWeapon.lockOnRange,
           playerWeapon.horizontalLockAngle,
           playerWeapon.verticalLockAngle,
-          lockModifiers
+          pilotLock.targetId
         )
       }
     })
     const lockUpdate = latestLockUpdate
 
     if (lockUpdate.switchedTarget) {
-      audio.resetTargetLockProgressAudio()
-    } // end if switched targets so milestone tracking starts fresh
+      audio.resetTargetGuidance()
+    } // end if new target starts with a fresh pulse interval
 
     if (lockUpdate.currentTargetId !== currentTargetId) {
       currentTargetId = lockUpdate.currentTargetId
-      pendingTargetId = lockUpdate.currentTargetId
+      pendingTargetId = pilotLock.targetId === null && !pilotLockEvent ? lockUpdate.currentTargetId : null
       pendingTargetStartTime = performance.now()
     } // end if selected target changed
 
@@ -10103,40 +10063,10 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       }
     } // end if pending target is stabilizing
 
-    devTargetLockedId = lockUpdate.currentTargetId
-    if (lockUpdate.lockedTarget !== null) {
-      devLastKnownLockTargetName = getLockTargetDisplayName(lockUpdate.lockedTarget)
-      devTargetLockedName = devLastKnownLockTargetName
-    } else if (targetLockState.retentionActive && targetLockState.retainedTargetId !== null) {
-      devTargetLockedName = `${devLastKnownLockTargetName} (retained)`
-    } else {
-      devTargetLockedName = 'None'
-    }
-    devTargetLockMaxProgress = maxLockProgress
-    const lockProgressDelta = targetLockState.lockProgress - previousPitchAssistLockProgress
-    previousPitchAssistLockProgress = targetLockState.lockProgress
-    pitchAssistLockRefiningActive = lockUpdate.currentTargetId !== null && lockProgressDelta > 0.01
+    devTargetLockedId = pilotLock.targetId ?? lockUpdate.currentTargetId
+    devTargetLockedName = lockUpdate.lockedTarget ? getLockTargetDisplayName(lockUpdate.lockedTarget)
+      : pilotLock.targetId === null ? 'None' : 'Temporarily unavailable'
     pitchAssistTargetElevationOffset = getTargetElevationOffset(lockUpdate.lockedTarget)
-
-    // Find current target's position for 3D panning
-    let targetPos = undefined
-    if (lockUpdate.currentTargetId !== null) {
-      const renderState = getCombatRenderState(combatWorld)
-      const target = renderState.enemies.find(e => e.id === lockUpdate.currentTargetId)
-      if (target) {
-        targetPos = { x: target.x, y: target.y, z: 0 }
-      }
-    }
-    audio.updateTargetLockProgressAudio(
-      deltaSeconds,
-      lockUpdate.isTargetInLockBox,
-      targetLockState.lockProgress,
-      maxLockProgress,
-      lockUpdate.centerError,
-      lockUpdate.horizontalOffset,
-      lockUpdate.lockRateMultiplier,
-      targetPos
-    )
 
     const components = pilotLock.targetId === null ? undefined : combatWorld.components.get(pilotLock.targetId)
     const selectedPart = targetLockState.selectedSubsystem
@@ -10189,9 +10119,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       } else {
       const currentLockId = lockUpdate.lockedTarget?.id ?? null
       if (currentLockId === null) {
-        if (missileLockProgressMs > 0 || missileLockConfirmed) {
-          audio.playLockLostChirp()
-        } // end if missile lock progress existed before loss
+        if (missileLockConfirmed && !pilotLockEvent) audio.playLockLostChirp()
         missileLockProgressMs = 0
         missileLockTargetId = null
         missileLockConfirmed = false
@@ -10207,7 +10135,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         if (!missileLockConfirmed) {
           missileLockProgressMs += deltaSeconds * 1000
           missileLockToneTimerSeconds += deltaSeconds
-          if (missileLockToneTimerSeconds >= 1) {
+          if (missileLockToneTimerSeconds >= 1 && missileLockProgressMs < playerWeapon.lockOnTimeMs) {
             audio.playMissileLockTone()
             missileLockToneTimerSeconds = 0
           } // end if another lock-acquiring tone is due
@@ -10277,12 +10205,29 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       }
     }
 
-    if (shouldAttemptShot && !isReloading && (playerFireCooldownSeconds <= 0 || minigunEquippedNow)) {
-      const ammoPerShot = Math.max(0, playerWeapon.ammoResourcePerRound)
-      const weaponUsesAmmo = ammoPerShot > 0
-      const shotEnergyCost = Math.max(0, playerWeapon.energyCostPerShot ?? 0)
-      const weaponUsesEnergy = shotEnergyCost > 0
-      if (isOverheatShutdownActive()) {
+    const ammoPerShot = Math.max(0, playerWeapon.ammoResourcePerRound)
+    const weaponUsesAmmo = ammoPerShot > 0
+    const shotEnergyCost = Math.max(0, playerWeapon.energyCostPerShot ?? 0)
+    const weaponUsesEnergy = shotEnergyCost > 0
+    const cooling = playerFireCooldownSeconds > 0 && !minigunEquippedNow
+    const overheated = isOverheatShutdownActive()
+    const empty = weaponUsesAmmo && playerWeapon.ammoInClip <= 0
+    const energyLow = weaponUsesEnergy && player.ep < shotEnergyCost
+    const online = canUseRangedSubsystem()
+    devReadiness = weaponReadiness({
+      busy: !canUseCombatInputs, reloading: isReloading, cooling, overheated, online, empty, energyLow,
+      guiding: missileRequiresLock && (!missileLockConfirmed || missileLockTargetId !== lockUpdate.currentTargetId),
+      spinning: minigunEquippedNow && minigunSpool.spinning(timestampMs)
+    }) // end discharge state
+    const contact = lockUpdate.lockedTarget
+    const cue = contact
+      ? targetingCue(Math.atan2(contact.y - player.y, contact.x - player.x) - player.angle,
+        pitchAssistTargetElevationOffset - player.pitch, devReadiness === 'Ready') : null
+    devAimError = cue?.degrees ?? null
+    audio.updateTargetGuidance(deltaSeconds, cue, pilotLock.targetId !== null)
+
+    if (shouldAttemptShot && !isReloading && !cooling) {
+      if (overheated) {
         audio.playNegativeActionTone()
         announceBlockedAction('fire-overheat', 'Cannot fire. Overheated.')
         if (minigunEquippedNow) {
@@ -10294,13 +10239,13 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         if (minigunEquippedNow) {
           stopMinigun()
         }
-      } else if (!canUseRangedSubsystem()) {
+      } else if (!online) {
         audio.playNegativeActionTone()
-        announceBlockedAction('fire-ranged-offline', 'Cannot fire. Right arm or right hand is offline.')
+        announceBlockedAction('fire-ranged-offline', 'Cannot fire. Selected weapon or mount offline.')
         if (minigunEquippedNow) {
           stopMinigun()
         }
-      } else if (weaponUsesAmmo && playerWeapon.ammoInClip <= 0) {
+      } else if (empty) {
         if (!hasPlayedEmptyClipForCurrentTriggerPull) {
           audio.fireGunshot(EMPTY_CLIP_SOUND_PATH)
           announceBlockedAction('fire-empty-clip', 'Cannot fire. Clip is empty.')
@@ -10309,22 +10254,36 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         if (minigunEquippedNow) {
           stopMinigun()
         }
-      } else if (weaponUsesEnergy && player.ep < shotEnergyCost) {
+      } else if (energyLow) {
         audio.playNegativeActionTone()
         announceBlockedAction('fire-energy-cost', 'Cannot fire. Not enough energy.')
         if (minigunEquippedNow) {
           stopMinigun()
         }
       } else {
-        const playerSpeed = Math.hypot(player.x - previousPlayerX, player.y - previousPlayerY) / Math.max(deltaSeconds, 0.0001)
+        const playerSpeed = Math.hypot(player.x - previousPlayerX, player.y - previousPlayerY, (player.z ?? 0) - previousPlayerZ) / Math.max(deltaSeconds, 0.0001)
         const maxMoveSpeed = player.isFlying ? flightSpeedLimit : PLAYER_SPEED
         const speedFraction = Math.min(1, playerSpeed / maxMoveSpeed)
-        const tracking = lockModifiers.headTrackingStability * chipLockMultiplier
+        const arm = activeRangedSlot === 'RightHand' ? getDevPartState('RightArm')
+          : activeRangedSlot === 'LeftHand' ? getDevPartState('LeftArm') : null
+        const mount = getDevPartState(activeRangedSlot)
+        const authored = mount.partId === playerWeapon.id
+          ? PLAYER_WEAPON_DEFINITIONS.find(definition => definition.id === playerWeapon.id) : undefined
+        const platform = resolveFiringPlatform(
+          (playerWeapon.stability ?? 1) * (authored && mount.stability !== undefined
+            ? mount.stability / (authored.stability ?? 1) : 1),
+          getDevPartState('ExoShell').stability ?? 1,
+          player.isFlying ? flightRuntimeProfile.stability : movementGroundPart.stability ?? 1,
+          arm?.accuracy ?? 1)
+        const tracking = headTrackingStability * chipLockMultiplier
+          * (utilityPart.online && utilityPart.integrity > 0 ? utilitySensorStrength : 0.7)
           * (computerPart.online && computerPart.integrity > 0 ? computerLockMultiplier : 0.4)
         const missile = playerWeapon.weaponType === 'missile'
-        const aim = resolveDirectAim(player, lockTargets, collisionWorld, playerWeapon,
+        const firingWeapon = authored && mount.accuracy !== undefined && mount.accuracy !== authored.accuracy
+          ? { ...playerWeapon, accuracy: clampNumber(playerWeapon.accuracy * mount.accuracy / authored.accuracy, 0.01, 1) } /* resolved mount */ : playerWeapon
+        const aim = resolveDirectAim(player, lockTargets, collisionWorld, firingWeapon,
           pilotLock.targetId, lockUpdate.currentTargetId, tracking, minigunEquippedNow,
-          missile ? null : targetLockState.selectedSubsystem)
+          missile ? null : targetLockState.selectedSubsystem, platform.precision)
         const defaultTargetEnemyType = (missile ? lockUpdate.lockedTarget : aim.target)?.enemyType
         const effectiveWeaponDamagePerShot = getEffectiveWeaponDamagePerShot(playerWeapon, defaultTargetEnemyType)
         const effectiveWeaponSpreadDegrees = Math.max(
@@ -10371,7 +10330,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
                 }
 
               const minigunPenalty = clampNumber(minigunSustainSeconds / 2.6, 0, 0.6)
-              const effectiveStability = Math.max(0.15, (playerWeapon.stability ?? 1) * (1 - (minigunPenalty * 0.65)))
+              const effectiveStability = Math.max(0.15, platform.stability * (1 - (minigunPenalty * 0.65)))
               const baseAccuracy = Math.max(0.05, (aim.accuracy) - (minigunPenalty * 0.32))
               const baseHalfAngle = WEAPON_MAX_CONE_RADIANS * Math.max(0, 1 - baseAccuracy)
               const movementPenaltyFactor = speedFraction <= 0
@@ -10471,7 +10430,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
                   const hitResult = applyDirectHitscanDamage(
                     combatWorld,
                     targetHit.targetId,
-                    effectiveMinigunDamage,
+                    directDamage(effectiveMinigunDamage, targetHit.hitDistance, playerWeapon.lockOnRange),
                     audio,
                     player,
                     true,
@@ -10603,12 +10562,12 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
                 playerWeapon.projectileSize,
                 playerWeapon.trackingRating,
                 playerWeapon.explosionRadius,
-                playerWeapon.explosionDamage,
+                playerWeapon.explosionDamage === playerWeapon.damagePerShot ? effectiveWeaponDamagePerShot : playerWeapon.explosionDamage,
                 playerWeapon.explosionSounds,
                 playerWeapon.projectileType === 'rocket' ? 'rocket' : 'missile',
                 effectiveMissileAccuracy,
                 speedFraction,
-                playerWeapon.stability ?? 1
+                platform.stability
               )
             } // end for each missile in shot
             if (shotEnergyCost > 0) {
@@ -10638,9 +10597,10 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
             playerWeapon.projectileType,
             effectiveDirectFireAccuracy,
             speedFraction,
-            playerWeapon.stability ?? 1,
+            platform.stability,
             playerWeapon.projectileCount,
-            effectiveWeaponSpreadDegrees
+            effectiveWeaponSpreadDegrees,
+            playerWeapon.lockOnRange
           )
 
           if (shotEnergyCost > 0) {
@@ -10796,10 +10756,12 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
       if (awarenessWeaponTypeElement) updateHudText(awarenessWeaponTypeElement, `${playerWeapon.weaponType} | clip ${playerWeapon.ammoInClip}/${playerWeapon.clipSize}`)
       if (awarenessWeaponDamageElement) updateHudText(awarenessWeaponDamageElement, `${rangedDamage} | ${meleeDamage}`)
       if (awarenessWeaponRateElement) updateHudText(awarenessWeaponRateElement, `${rateOfFireLabel} | ${isReloading ? 'Reloading...' : `${meleeRate?.toFixed(2) ?? '0.00'}s`}`)
-      if (awarenessWeaponRangeElement) updateHudText(awarenessWeaponRangeElement, `${playerWeapon.maxRange.toFixed(1)} | ${meleeRange.toFixed(1)}`)
+      if (awarenessWeaponRangeElement) updateHudText(awarenessWeaponRangeElement, `${playerWeapon.lockOnRange.toFixed(1)} effective, ${playerWeapon.maxRange.toFixed(1)} max | ${meleeRange.toFixed(1)} melee`)
       if (awarenessWeaponProjectilesElement) updateHudText(awarenessWeaponProjectilesElement, `${playerWeapon.projectileCount} | reload ${getWeaponReloadCost(playerWeapon)}`)
       if (awarenessWeaponSpreadElement) updateHudText(awarenessWeaponSpreadElement, `${playerWeapon.spreadDegrees.toFixed(1)}°`)
-      if (awarenessWeaponAccuracyElement) updateHudText(awarenessWeaponAccuracyElement, `${(playerWeapon.accuracy * 100).toFixed(1)}%`)
+      if (awarenessWeaponAccuracyElement) updateHudText(awarenessWeaponAccuracyElement, `${(playerWeapon.accuracy * 100).toFixed(1)} / 100`)
+      if (awarenessTargeting) updateHudText(awarenessTargeting, pilotLock.targetId === null ? 'Manual' : 'Locked, ' + (targetLockState.selectedSubsystem ?? 'general'))
+      if (awarenessReadiness) updateHudText(awarenessReadiness, devReadiness)
     } // end if weapon info element exists
 
     if (sonarStatusElement) {
@@ -10857,7 +10819,7 @@ const baseEnergyRegenPerSecond = getCurrentEnergyRegenPerSecond(
         deltaSeconds,
         player,
         muzzleFlashAlpha,
-        lockedTankId: targetLockState.currentTargetId,
+        lockedTankId: pilotLock.targetId,
         horizontalLockAngle: playerWeapon.horizontalLockAngle,
         verticalLockAngle: playerWeapon.verticalLockAngle
       })

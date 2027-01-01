@@ -5,6 +5,9 @@ import type { WeaponReloadDefinition } /* reload timeline */ from './types.js'
 export function createMinigunSpool() {
   let startedAt: number | null = null
   return {
+    spinning(nowMs: number): boolean {
+      return startedAt !== null && nowMs - startedAt < minigunSpinUpMs
+    }, // end read-only spin state
     ready(nowMs: number): boolean {
       startedAt ??= nowMs
       return nowMs - startedAt >= minigunSpinUpMs

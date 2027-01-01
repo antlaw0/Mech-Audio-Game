@@ -1163,8 +1163,10 @@
       <dt>Rate of Fire</dt><dd id="awarenessWeaponRate">-</dd>
       <dt>Range</dt><dd id="awarenessWeaponRange">-</dd>
       <dt>Projectiles</dt><dd id="awarenessWeaponProjectiles">-</dd>
-      <dt>Spread</dt><dd id="awarenessWeaponSpread">-</dd>
-      <dt>Accuracy</dt><dd id="awarenessWeaponAccuracy">-</dd>
+      <dt>Pellet spread</dt><dd id="awarenessWeaponSpread">-</dd>
+      <dt>Base accuracy rating</dt><dd id="awarenessWeaponAccuracy">-</dd>
+      <dt>Targeting</dt><dd id="awarenessTargeting">-</dd>
+      <dt>Weapon state</dt><dd id="awarenessReadiness">-</dd>
     </dl>
   </div>
   <div id="sonarStatus" aria-label="Navigation Status">
@@ -1259,6 +1261,13 @@
       </section>
       <section id="pauseDebugControlsPanel" class="pause-debug-tab-panel pause-controls-panel" role="tabpanel" aria-label="Controls">
         <div id="pauseControlsStatus" class="pause-controls-status" aria-live="assertive" aria-atomic="true">Select a control binding button, then press Enter, Space, or click to capture. Default controls use Numpad 5 for target lock, 1 and 3 for left and right hands, and 7 and 9 for left and right shoulders. While locked, Numpad 8, 2, 4 and 6 navigate parts. Top-row 5 returns to general targeting or recenters pitch when unlocked.</div>
+        <details class="pause-controls-status">
+          <summary>How to aim by sound</summary>
+          <p>Turn toward the steady tone until it is centered. A higher tone means aim up. A lower tone means aim down. At the target’s height the tone settles at 440 Hz.</p>
+          <p>Short pulses mean the selected weapon is ready. Faster pulses mean closer alignment. A lock raises the pulse pitch. Movement, distance and equipment still affect whether a shot lands.</p>
+          <p>During reload, recovery or missile acquisition the pulses stop. Incoming missile warnings also pause pulses and lower the steady tone. Losing sight of the target silences guidance.</p>
+          <p>Two rising notes mean lock engaged. Two falling notes mean manual control. Three falling notes mean lock lost. Listen for the selected part and its integrity when navigating a locked target.</p>
+        </details>
         <div id="pauseControlsList" class="pause-controls-list"></div>
       </section>
     </div>

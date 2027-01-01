@@ -279,7 +279,7 @@ One developer command produces a compact report that can be pasted into ChatGPT 
 
 # Targeting redesign: Dynamic Pilot-Machine Cooperation
 
-Status: In Progress (T0 automated baseline passed; initial T1 tracking and keypad foundation implemented; Windows manual verification pending).
+Status: In Progress. Anthony confirmed targeting and keypad switching. Anthony reported improved balance and working T4 feedback. T5 automated integration checks passed. The combined Windows, NVDA and nearby explosion playtest is pending before demo promotion.
 Priority: High; first focused gameplay redesign after baseline.  
 Dependencies: D0.2 and D0.3 baseline/verification, branch reconciliation, developer-approved implementation plan.
 

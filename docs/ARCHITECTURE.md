@@ -260,7 +260,7 @@ Key pipeline:
 
 ### 12. Targeting + Awareness Systems
 
-Current architecture is described below. The accepted future design is specified in [Targeting System](TARGETING_SYSTEM.md): one integrated manual/locked control state, physically constrained automatic orientation, context-sensitive subsystem navigation, and continuous per-weapon solutions. The redesign does not change the current ownership boundaries in this documentation commit. Source and baseline checks establish actual behavior; keep collision, ECS damage, part resolution, input and audio as their existing authoritative owners.
+[Targeting System](TARGETING_SYSTEM.md) describes manual and locked control. Guidance, acquisition and discharge use the same candidate scoring and visibility rules. Pilot selection persists through brief obstruction. Guided missiles keep a separate acquisition timer. Collision, damage, part resolution, input and audio retain their existing owners.
 
 Modules:
 
@@ -271,7 +271,9 @@ Modules:
 
 Responsibilities:
 
-* lock-on acquisition
+* candidate scoring and visibility in `target-lock.ts`
+* pilot identity and bounded steering in `pilot-lock.ts` and `update.ts`
+* firing solutions in `direct-aim.ts` and audio feedback in `targeting-feedback.ts`
 * line-of-sight evaluation
 * threat prioritization
 * HUD awareness signals

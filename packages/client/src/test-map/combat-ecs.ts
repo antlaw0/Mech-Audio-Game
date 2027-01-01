@@ -1,4 +1,5 @@
-import { EnemyComponents, traceBody, type ImpactOffset } /* shared direct damage */ from './component-damage.js'
+import { directDamage } /* distance falloff */ from './direct-aim.js'
+import { EnemyComponents, HALF_HEIGHT, traceBody, type ImpactOffset } /* shared direct damage */ from './component-damage.js'
 import {
   addComponent,
   addEntity,
@@ -175,6 +176,7 @@ const ProjectileStats = defineComponent({
   speed: Types.f32,
   damage: Types.i16,
   maxDistance: Types.f32,
+  effectiveRange: Types.f32,
   originHeight: Types.f32,
   nearMissPlayed: Types.ui8,
   visualType: Types.ui8,
@@ -756,7 +758,8 @@ export function spawnPlayerBullet(
   playerSpeedFraction = 0,
   stability = 1,
   projectileCount = 1,
-  spreadDegrees = 0
+  spreadDegrees = 0,
+  effectiveRange = 0
 ): void {
   spawnPlayerProjectileBurst(
     world,
@@ -772,7 +775,8 @@ export function spawnPlayerBullet(
     speed,
     maxDistance,
     projectileSize,
-    projectileVisualType
+    projectileVisualType,
+    effectiveRange
   )
 } // end function spawnPlayerBullet
 
@@ -785,7 +789,8 @@ function spawnPlayerProjectile(
   speed: number,
   maxDistance: number,
   projectileSize: number,
-  projectileVisualType: 'bullet' | 'rocket' | 'missile' | 'laserBeam'
+  projectileVisualType: 'bullet' | 'rocket' | 'missile' | 'laserBeam',
+  effectiveRange = 0
 ): void {
   const bullet = addEntity(world)
   addComponent(world, Position, bullet)
@@ -801,7 +806,8 @@ function spawnPlayerProjectile(
   Meta.distance[bullet] = 0
   Meta.alive[bullet] = 1
   ProjectileStats.speed[bullet] = speed
-  ProjectileStats.damage[bullet] = damage
+  ProjectileStats.damage[bullet] = Math.max(1, Math.round(damage))
+  ProjectileStats.effectiveRange[bullet] = effectiveRange
   ProjectileStats.maxDistance[bullet] = maxDistance
   ProjectileStats.originHeight[bullet] = (player.z ?? 0) + PLAYER_HEIGHT
   ProjectileStats.nearMissPlayed[bullet] = 0
@@ -848,7 +854,8 @@ function spawnPlayerProjectileBurst(
   speed: number,
   maxDistance: number,
   projectileSize: number,
-  projectileVisualType: 'bullet' | 'rocket' | 'missile' | 'laserBeam'
+  projectileVisualType: 'bullet' | 'rocket' | 'missile' | 'laserBeam',
+  effectiveRange = 0
 ): void {
   const clampedAccuracy = Math.max(0, Math.min(1, accuracy))
   const clampedSpeedFraction = Math.max(0, Math.min(1, playerSpeedFraction))
@@ -875,7 +882,8 @@ function spawnPlayerProjectileBurst(
       speed,
       maxDistance,
       projectileSize,
-      projectileVisualType
+      projectileVisualType,
+      effectiveRange
     )
   } // end for each projectile in burst
 } // end function spawnPlayerProjectileBurst
@@ -1348,7 +1356,8 @@ export function performPlayerMeleeAttack(
   player: Player,
   damage: number,
   range: number,
-  coneAngleDegrees: number
+  coneAngleDegrees: number,
+  collisionWorld: WorldCollisionWorld
 ): number {
   let hits = 0
 
@@ -1367,6 +1376,16 @@ export function performPlayerMeleeAttack(
     if (!isTargetInsideMeleeCone(player.x, player.y, player.angle, tankX, tankY, tankRadius, range, coneAngleDegrees)) {
       continue
     } // end if tank is outside player melee cone
+
+    const originZ = (player.z ?? 0) + PLAYER_HEIGHT
+    const targetZ = Math.max(0, Flight.height[tank] ?? 0) + PLAYER_HEIGHT
+    const horizontalGap = Math.max(0, Math.hypot(tankX - player.x, tankY - player.y) - tankRadius)
+    const verticalGap = Math.max(0, Math.abs(targetZ - originZ) - HALF_HEIGHT)
+    if (Math.hypot(horizontalGap, verticalGap) > range) continue
+    const obstruction = traceWorldHit3D(collisionWorld,
+      { x: player.x, y: player.y, z: originZ } /* strike origin */,
+      { x: tankX, y: tankY, z: targetZ } /* hull center */, 0)
+    if (obstruction) continue
 
     hits += 1
     Health.hp[tank] = (Health.hp[tank] ?? 0) - Math.max(1, Math.round(damage))
@@ -2039,7 +2058,10 @@ export function stepCombatEcsWorld(
       } // end sweep
       if (first) {
         Meta.alive[entity] = 0
-        applyDirectHitscanDamage(world, first.id, ProjectileStats.damage[entity] ?? 10, audio, player, false, first)
+        const impactDamage = directDamage(ProjectileStats.damage[entity] ?? 10,
+          Math.hypot(currentDist + first.distance, (currentDist + first.distance) * slope),
+          ProjectileStats.effectiveRange[entity] ?? 0)
+        applyDirectHitscanDamage(world, first.id, impactDamage, audio, player, false, first)
         audio.playImpact(currentX + cosA * first.distance, currentY + sinA * first.distance,
           player.x, player.y, player.angle, impactFrameCount++ * IMPACT_STAGGER_SECONDS, {
             source: 'projectile', surfaceMaterial: SURFACE_MATERIAL.metal,

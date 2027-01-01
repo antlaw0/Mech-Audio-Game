@@ -1,3 +1,4 @@
+import { advancePulse, type TargetingCue } /* pilot guidance */ from './targeting-feedback.js'
 import { pruneEnemyAudio } /* emitter lifetime */ from './enemy-audio-roster.js'
 import { reportTiming } /* local diagnostics */ from './playtest-timing.js'
 import { prepareReload } /* parallel loading */ from './weapon-timing.js'
@@ -1757,19 +1758,6 @@ export function createAudioController(): AudioController {
     envelope: { attack: 0.001, decay: 0.055, sustain: 0, release: 0.025 }
   }).connect(bullseyeGuidancePanner)
 
-  // 3D panner for lock milestone tones anchored to the target position when available.
-  const targetLockProgressPanner = new Tone.Panner3D({ panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 1, maxDistance: 96, rolloffFactor: 1.8 }).toDestination()
-
-  const targetLockStageSuccessSynth = new Tone.Synth({
-    oscillator: { type: 'sine' },
-    envelope: { attack: 0.001, decay: 0.08, sustain: 0, release: 0.04 }
-  }).connect(targetLockProgressPanner)
-
-  const targetLockFullSuccessSynth = new Tone.Synth({
-    oscillator: { type: 'sine' },
-    envelope: { attack: 0.001, decay: 0.1, sustain: 0, release: 0.06 }
-  }).connect(targetLockProgressPanner)
-
   const negativeActionSynth = new Tone.Synth({
     oscillator: { type: 'triangle' },
     envelope: { attack: 0.001, decay: 0.08, sustain: 0, release: 0.04 }
@@ -2312,17 +2300,12 @@ export function createAudioController(): AudioController {
   let missileWarningLastDirection = 0
   let missileWarningLastIntensity = 0
   let missileFlybyLastStartSeconds = -Infinity
-  let targetLockStageLastStartSeconds = -Infinity
   let bullseyeGuidanceLastStartSeconds = -Infinity
   let targetLockTransitionChirpLastStartSeconds = -Infinity
   let bullseyePulseTimerSeconds = 0
-  let smoothedCenterError = 1
-  let smoothedHorizontalOffset = 0
-  let targetLockHasAcquiredTarget = false
-  let targetLockPresenceActive = false
-  let targetLockGuidanceActive = false
-  let targetLockMilestonesReached = { at25: false, at50: false, at75: false, at100: false }
-  let targetLockAudioState: 'NoTarget' | 'TargetInLockBox' | 'Refining' | 'Locked' = 'NoTarget'
+  let guidanceActive = false
+  let pilotTracking = false
+  let guidanceGain = 0
   let aimAssistTrackingLastStartSeconds = -Infinity
   let negativeActionLastStartSeconds = -Infinity
   let lastCardinalHeadingCueTimeSeconds = -Infinity
@@ -2397,35 +2380,7 @@ export function createAudioController(): AudioController {
     missileLockConfirmSynth.triggerAttackRelease('E6', '16n', thirdStart)
   } // end function playMissileLockConfirmTone
 
-  // Helper to set 3D panner position for lock milestone tones.
-  function setTargetLockProgressPanner(x: number, y: number, z: number) {
-    targetLockProgressPanner.positionX.value = x
-    targetLockProgressPanner.positionY.value = y
-    targetLockProgressPanner.positionZ.value = z
-  }
-
-  const setTargetLockPresenceToneActive = (active: boolean): void => {
-    if (targetLockPresenceActive === active) {
-      return
-    }
-    targetLockPresenceActive = active
-    targetLockPresenceGain.gain.rampTo(active ? 0.15 : 0, active ? 0.01 : 0.02)
-  }
-
-  const updateTargetLockPresencePitch = (centerError: number): void => {
-    const clampedCenterError = clamp(centerError, 0, 1)
-    const minPresenceFrequency = 240
-    const maxPresenceFrequency = 760
-    const targetFrequency = minPresenceFrequency + ((1 - clampedCenterError) * (maxPresenceFrequency - minPresenceFrequency))
-    targetLockPresenceOsc.frequency.rampTo(targetFrequency, 0.05)
-  }
-
-  const updateTargetLockPresencePan = (horizontalOffset: number): void => {
-    const clampedHorizontalOffset = clamp(horizontalOffset, -1, 1)
-    targetLockPresencePanner.pan.rampTo(clampedHorizontalOffset, 0.04)
-  }
-
-  const playTargetLockTransitionChirp = (enteringLockBox: boolean): void => {
+  const playTargetLockTransitionChirp = (acquired: boolean): void => {
     if (!audioStarted || !isAudioContextRunning()) {
       return
     }
@@ -2433,7 +2388,7 @@ export function createAudioController(): AudioController {
     const secondStart = strictlyIncreasingStartTime(firstStart + 0.075, firstStart)
     targetLockTransitionChirpLastStartSeconds = secondStart
     targetLockTransitionChirpSynth.volume.value = Tone.gainToDb(0.4)
-    if (enteringLockBox) {
+    if (acquired) {
       targetLockTransitionChirpSynth.triggerAttackRelease('A4', '32n', firstStart)
       targetLockTransitionChirpSynth.triggerAttackRelease('E5', '32n', secondStart)
       return
@@ -2442,164 +2397,42 @@ export function createAudioController(): AudioController {
     targetLockTransitionChirpSynth.triggerAttackRelease('A4', '32n', secondStart)
   }
 
-  const setBullseyeGuidanceActive = (active: boolean): void => {
-    if (targetLockGuidanceActive === active) {
-      return
-    }
-    targetLockGuidanceActive = active
-    if (!active) {
-      bullseyePulseTimerSeconds = 0
-      smoothedCenterError = 1
-      smoothedHorizontalOffset = 0
-      bullseyeGuidancePanner.pan.rampTo(0, 0.04)
-    }
-  }
-
-  const playTargetLockMilestoneTone = (threshold: 25 | 50 | 75 | 100, pos?: { x: number, y: number, z: number }): void => {
-    if (pos) {
-      setTargetLockProgressPanner(pos.x, pos.y, pos.z)
-    }
-    const firstStart = strictlyIncreasingStartTime(Tone.now(), targetLockStageLastStartSeconds)
-    if (threshold === 100) {
-      const secondStart = strictlyIncreasingStartTime(firstStart + 0.07, firstStart)
-      const thirdStart = strictlyIncreasingStartTime(firstStart + 0.14, secondStart)
-      targetLockStageLastStartSeconds = thirdStart
-      targetLockFullSuccessSynth.volume.value = Tone.gainToDb(0.52)
-      targetLockFullSuccessSynth.triggerAttackRelease('G5', '32n', firstStart)
-      targetLockFullSuccessSynth.triggerAttackRelease('B5', '32n', secondStart)
-      targetLockFullSuccessSynth.triggerAttackRelease('D6', '16n', thirdStart)
-      return
-    }
-
-    if (threshold === 25) {
-      targetLockStageLastStartSeconds = firstStart
-      targetLockStageSuccessSynth.volume.value = Tone.gainToDb(0.34)
-      targetLockStageSuccessSynth.triggerAttackRelease('A4', '32n', firstStart)
-      return
-    }
-
-    const secondStart = strictlyIncreasingStartTime(firstStart + 0.08, firstStart)
-    if (threshold === 50) {
-      targetLockStageLastStartSeconds = secondStart
-      targetLockStageSuccessSynth.volume.value = Tone.gainToDb(0.36)
-      targetLockStageSuccessSynth.triggerAttackRelease('A4', '32n', firstStart)
-      targetLockStageSuccessSynth.triggerAttackRelease('C5', '32n', secondStart)
-      return
-    }
-
-    const thirdStart = strictlyIncreasingStartTime(firstStart + 0.16, secondStart)
-    targetLockStageLastStartSeconds = thirdStart
-    targetLockStageSuccessSynth.volume.value = Tone.gainToDb(0.38)
-    targetLockStageSuccessSynth.triggerAttackRelease('A4', '32n', firstStart)
-    targetLockStageSuccessSynth.triggerAttackRelease('C5', '32n', secondStart)
-    targetLockStageSuccessSynth.triggerAttackRelease('E5', '32n', thirdStart)
-  }
-
-  const resetTargetLockProgressAudio = (): void => {
-    const hadAcquiredTarget = targetLockHasAcquiredTarget
+  const resetTargetGuidance = (): void => {
+    pilotTracking = false
     bullseyePulseTimerSeconds = 0
-    smoothedCenterError = 1
-    smoothedHorizontalOffset = 0
-    targetLockHasAcquiredTarget = false
-    targetLockMilestonesReached = { at25: false, at50: false, at75: false, at100: false }
-    targetLockAudioState = 'NoTarget'
-    setTargetLockPresenceToneActive(false)
+    if (!guidanceActive) return
+    guidanceActive = false
+    guidanceGain = 0
+    targetLockPresenceGain.gain.rampTo(0, 0.025)
     targetLockPresencePanner.pan.rampTo(0, 0.04)
-    setBullseyeGuidanceActive(false)
-    if (hadAcquiredTarget) {
-      playTargetLockTransitionChirp(false)
-    }
-  } // end function resetTargetLockProgressAudio
+    bullseyeGuidancePanner.pan.rampTo(0, 0.04)
+  } // end resetTargetGuidance
 
-  const updateTargetLockProgressAudio = (
-    deltaSeconds: number,
-    isTargetInLockBox: boolean,
-    lockProgress: number,
-    maxLockProgress: number,
-    centerError: number,
-    horizontalOffset: number,
-    lockRateMultiplier: number,
-    targetPos?: { x: number, y: number, z: number }
-  ): void => {
-    if (!audioStarted || audioPaused || !isAudioContextRunning()) {
+  const updateTargetGuidance = (dt: number, cue: TargetingCue | null, locked: boolean): void => {
+    if (!cue || !audioStarted || audioPaused || !isAudioContextRunning() || !aimAssistEnabled || !categoryEnemies) {
+      resetTargetGuidance()
+      pilotTracking = locked
       return
-    }
-
-    if (!isTargetInLockBox || maxLockProgress <= 0) {
-      resetTargetLockProgressAudio()
-      return
-    }
-
-    const clampedMaxProgress = Math.max(1, maxLockProgress)
-    const clampedProgress = clamp(lockProgress, 0, clampedMaxProgress)
-    const normalizedProgress = clamp(clampedProgress / clampedMaxProgress, 0, 1)
-    const clampedCenterError = clamp(centerError, 0, 1)
-    const clampedHorizontalOffset = clamp(horizontalOffset, -1, 1)
-    const clampedLockRateMultiplier = clamp(lockRateMultiplier, 0, 1)
-    const isLocked = normalizedProgress >= 0.999
-
-    if (!targetLockHasAcquiredTarget) {
-      playTargetLockTransitionChirp(true)
-      targetLockHasAcquiredTarget = true
-    }
-
-    const desiredAudioState: 'NoTarget' | 'TargetInLockBox' | 'Refining' | 'Locked' = isLocked
-      ? 'Locked'
-      : (clampedLockRateMultiplier > 0.001 ? 'Refining' : 'TargetInLockBox')
-
-    if (targetLockAudioState !== desiredAudioState) {
-      targetLockAudioState = desiredAudioState
-    }
-
-    const shouldEnableGuidance = desiredAudioState === 'TargetInLockBox' || desiredAudioState === 'Refining'
-    setTargetLockPresenceToneActive(shouldEnableGuidance)
-    setBullseyeGuidanceActive(shouldEnableGuidance)
-    updateTargetLockPresencePitch(clampedCenterError)
-    updateTargetLockPresencePan(clampedHorizontalOffset)
-
-    if (!targetLockMilestonesReached.at25 && normalizedProgress >= 0.25) {
-      targetLockMilestonesReached.at25 = true
-      playTargetLockMilestoneTone(25, targetPos)
-    }
-    if (!targetLockMilestonesReached.at50 && normalizedProgress >= 0.5) {
-      targetLockMilestonesReached.at50 = true
-      playTargetLockMilestoneTone(50, targetPos)
-    }
-    if (!targetLockMilestonesReached.at75 && normalizedProgress >= 0.75) {
-      targetLockMilestonesReached.at75 = true
-      playTargetLockMilestoneTone(75, targetPos)
-    }
-    if (!targetLockMilestonesReached.at100 && normalizedProgress >= 1) {
-      targetLockMilestonesReached.at100 = true
-      playTargetLockMilestoneTone(100, targetPos)
-      setBullseyeGuidanceActive(false)
-      setTargetLockPresenceToneActive(false)
-    }
-
-    if (!targetLockGuidanceActive) {
-      return
-    }
-
-    const centerSmoothing = clamp(deltaSeconds * 8, 0, 1)
-    const panSmoothing = clamp(deltaSeconds * 10, 0, 1)
-    smoothedCenterError += (clampedCenterError - smoothedCenterError) * centerSmoothing
-    smoothedHorizontalOffset += (clampedHorizontalOffset - smoothedHorizontalOffset) * panSmoothing
-    bullseyeGuidancePanner.pan.rampTo(smoothedHorizontalOffset, 0.05)
-
-    const minPulseIntervalSeconds = 0.05
-    const maxPulseIntervalSeconds = 0.48
-    const pulseIntervalSeconds = minPulseIntervalSeconds + ((maxPulseIntervalSeconds - minPulseIntervalSeconds) * smoothedCenterError)
-    bullseyePulseTimerSeconds += Math.max(0, deltaSeconds)
-
-    while (bullseyePulseTimerSeconds >= pulseIntervalSeconds) {
-      bullseyePulseTimerSeconds -= pulseIntervalSeconds
-      const start = strictlyIncreasingStartTime(Tone.now(), bullseyeGuidanceLastStartSeconds)
-      bullseyeGuidanceLastStartSeconds = start
-      const pulseFrequency = 820 + ((1 - smoothedCenterError) * 220)
-      bullseyeGuidanceSynth.volume.value = Tone.gainToDb(0.18)
-      bullseyeGuidanceSynth.triggerAttackRelease(pulseFrequency, '64n', start)
-    }
-  }
+    } // end muted or obscured
+    const warning = missileWarningActiveType !== null
+    const gain = (warning ? 0.018 : 0.075) * enemiesVolume
+    if (!guidanceActive || guidanceGain !== gain) {
+      targetLockPresenceGain.gain.rampTo(gain, 0.035)
+      guidanceGain = gain
+    } // end warning ducking
+    guidanceActive = true
+    pilotTracking = locked
+    targetLockPresenceOsc.frequency.rampTo(cue.frequency, 0.055)
+    targetLockPresencePanner.pan.rampTo(cue.pan, 0.045)
+    const pulse = advancePulse(bullseyePulseTimerSeconds, dt, cue, warning)
+    bullseyePulseTimerSeconds = pulse.elapsed
+    if (!pulse.play) return
+    const start = strictlyIncreasingStartTime(Tone.now(), bullseyeGuidanceLastStartSeconds)
+    bullseyeGuidanceLastStartSeconds = start
+    bullseyeGuidancePanner.pan.rampTo(cue.pan, 0.01)
+    bullseyeGuidanceSynth.volume.value = gainToDbSafe(0.14 * enemiesVolume)
+    bullseyeGuidanceSynth.triggerAttackRelease(locked ? 1080 : 860, '64n', start)
+  } // end updateTargetGuidance
 
   const playNegativeActionTone = (): void => {
     if (!audioStarted || !isAudioContextRunning()) {
@@ -2703,7 +2536,7 @@ export function createAudioController(): AudioController {
       } // end try/catch context suspend
     } // end if context was running before pause
 
-    resetTargetLockProgressAudio()
+    resetTargetGuidance()
   } // end function pauseAllAudio
 
   const resumeAllAudio = async (): Promise<void> => {
@@ -2907,6 +2740,7 @@ export function createAudioController(): AudioController {
     aimAssistEnabled = enabled
     if (!enabled) {
       aimAssistCueTimerSeconds = 0
+      resetTargetGuidance()
     } // end if disabling aim assist
   } // end function setAimAssistEnabled
 
@@ -4912,7 +4746,7 @@ export function createAudioController(): AudioController {
     const safeDt = Number.isFinite(dt) ? dt : 0
     aimAssistCueTimerSeconds = Math.max(0, aimAssistCueTimerSeconds - safeDt)
 
-    if (!aimAssistEnabled || !categoryEnemies) {
+    if (guidanceActive || pilotTracking || missileWarningActiveType !== null || !aimAssistEnabled || !categoryEnemies) {
       aimAssistCueTimerSeconds = 0
       return
     } // end if aim assist tracking is disabled
@@ -5196,8 +5030,9 @@ export function createAudioController(): AudioController {
     playLockLostChirp,
     playMissileLockTone,
     playMissileLockConfirmTone,
-    updateTargetLockProgressAudio,
-    resetTargetLockProgressAudio,
+    playTargetLockTransitionChirp,
+    updateTargetGuidance,
+    resetTargetGuidance,
     playNegativeActionTone,
     playUiCue,
     playExplosion,
