@@ -6,7 +6,7 @@ Snapshot: 3ea5170b331e06f0
 
 ## Approved scope
 
-D0 verification and D1.1 audit only. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). D1.2 should address B1 before extraction. B2–B4 and live checks remain open.
+D1.2 implemented locally. See the D1.2 results in the pause audit. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). B1 fixed in browser checks. Next is D1.3. B2–B4 and live checks remain open.
 
 ## Evidence and remaining work
 

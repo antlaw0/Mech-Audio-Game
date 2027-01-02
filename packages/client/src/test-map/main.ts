@@ -783,7 +783,7 @@ function startTestMap(): void {
   let devProjectileCount = 0
   let isRuntimeDebugOverlayVisible = false
   let pauseOverlayMode: PauseOverlayMode = 'pause'
-  let pauseDebugActiveTab: PauseDebugTabId = 'runtime'
+  let pauseDebugActiveTab: PauseDebugTabId = 'inventory'
   let pauseInventoryActiveCategory: ItemCategory = 'supplies'
   let pauseInventoryActionStatus = 'Inventory ready.'
   let pauseContainerInventoryActiveCategory: ItemCategory = 'supplies'
@@ -2092,6 +2092,7 @@ function startTestMap(): void {
   // IDs of pause panel elements that should be hidden (visually + AT) in container-transfer mode
   const PAUSE_NON_CONTAINER_IDS = [
     'pauseMenuTitle',
+    'pauseToolsToggle',
     'pauseDebugTabRuntimeButton',
     'pauseDebugTabEventsButton',
     'pauseDebugTabTuningButton',
@@ -3103,6 +3104,7 @@ function startTestMap(): void {
       return
     } // end if pause overlay is hidden
 
+    if (!toolsTabs.has(pauseDebugActiveTab)) return
     if (pauseDebugRuntimeContentElement instanceof HTMLElement) {
       pauseDebugRuntimeContentElement.textContent = getRuntimeDebugOverlayLines().join('\n')
     } // end if runtime tab content exists
@@ -3118,8 +3120,6 @@ function startTestMap(): void {
         ? devDiagnosticsLog.join('\n')
         : `${getDiagnosticsStatusLines().join('\n')}\n\nNo diagnostics recorded yet.`
     } // end if diagnostics tab content exists
-
-    setPauseDebugActiveTab(pauseDebugActiveTab)
   } // end function updatePauseDebugTabs
 
   const getDestinationPoi = (): KnownPoi | null => {
@@ -3775,6 +3775,7 @@ function startTestMap(): void {
     await audio.resumeAllAudio()
     uiAudio.play(UiSound.PopupClose)
     isPaused = false
+    if (toolsTabs.has(pauseDebugActiveTab)) showPauseTools(false)
     lastTimeMs = performance.now()
 
     if (pendingSpawnConfig !== null) {
@@ -3930,6 +3931,7 @@ function startTestMap(): void {
       continue
     } // end if tab button missing
     button.addEventListener('click', () => {
+      if (button.hidden) return
       setPauseDebugActiveTab(tabId)
       updatePauseDebugTabs()
     })
@@ -3976,7 +3978,25 @@ function startTestMap(): void {
 
   syncPauseTuningInputs()
   applyPauseDebugTuningValues()
-  setPauseDebugActiveTab('runtime')
+  const toolsToggle = document.getElementById('pauseToolsToggle')
+  const toolsTabs = new Set<PauseDebugTabId>(['runtime', 'events', 'diagnostics', 'tuning'])
+  let previousPlayerTab: PauseDebugTabId = 'inventory'
+
+  // Switch groups only on explicit navigation. Live refresh must never move focus.
+  const showPauseTools = (tools: boolean): void => {
+    if (tools) previousPlayerTab = pauseDebugActiveTab
+    for (const [button, id] of pauseDebugTabButtons) {
+      if (button) button.hidden = toolsTabs.has(id) !== tools
+    }
+    const list = pauseOverlayElement?.querySelector('.pause-debug-tab-buttons')
+    list?.setAttribute('aria-label', tools ? 'Developer tabs' : 'Player tabs')
+    if (toolsToggle) toolsToggle.textContent = tools ? 'Back to Pause' : 'Developer Tools'
+    if (pauseMenuAnchorElement) pauseMenuAnchorElement.textContent = tools ? 'Developer Tools' : 'Paused'
+    setPauseDebugActiveTab(tools ? 'runtime' : previousPlayerTab)
+    updatePauseDebugTabs()
+    if (!tools && isPaused && !isConsoleOpen) toolsToggle?.focus()
+  }
+  toolsToggle?.addEventListener('click', () => showPauseTools(!toolsTabs.has(pauseDebugActiveTab)))
 
   document.addEventListener('keydown', (event) => {
     if (!pauseControlsCaptureActionId) {
@@ -4083,6 +4103,10 @@ function startTestMap(): void {
       return
     } // end if closing navigation menu
 
+    if (isPaused && toolsTabs.has(pauseDebugActiveTab)) {
+      showPauseTools(false)
+      return
+    }
     void togglePause()
   })
 

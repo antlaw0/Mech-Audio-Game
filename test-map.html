@@ -348,6 +348,7 @@
       padding-top: 12px;
       text-align: left;
     }
+    .pause-debug-tab-button[hidden] { display: none; }
     .pause-debug-tab-buttons {
       display: flex;
       gap: 8px;
@@ -1198,17 +1199,17 @@
 <div id="pauseOverlay" aria-hidden="true">
   <div id="pausePanelDialog" class="pause-panel" aria-label="Pause menu overlay">
     <h2 id="pauseMenuTitle" tabindex="-1" class="pause-title menu-focus-anchor">Paused</h2>
-    <div class="pause-debug-tabs" aria-label="Developer Debug Tabs">
-      <div class="pause-debug-tab-buttons" role="tablist" aria-label="Pause Debug Tabs">
-        <button id="pauseDebugTabRuntimeButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="true" aria-controls="pauseDebugRuntimePanel">Runtime Stats</button>
-        <button id="pauseDebugTabEventsButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugEventsPanel">Event Log</button>
-        <button id="pauseDebugTabDiagnosticsButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugDiagnosticsPanel">Diagnostics</button>
-        <button id="pauseDebugTabTuningButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugTuningPanel">Live Tuning</button>
-        <button id="pauseDebugTabInventoryButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugInventoryPanel">Inventory</button>
+    <div class="pause-debug-tabs" aria-label="Pause sections">
+      <div class="pause-debug-tab-buttons" role="tablist" aria-label="Player tabs">
+        <button id="pauseDebugTabRuntimeButton" hidden class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugRuntimePanel">Runtime Stats</button>
+        <button id="pauseDebugTabEventsButton" hidden class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugEventsPanel">Event Log</button>
+        <button id="pauseDebugTabDiagnosticsButton" hidden class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugDiagnosticsPanel">Diagnostics</button>
+        <button id="pauseDebugTabTuningButton" hidden class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugTuningPanel">Live Tuning</button>
+        <button id="pauseDebugTabInventoryButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="true" aria-controls="pauseDebugInventoryPanel">Inventory</button>
         <button id="pauseDebugTabLoadoutButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugLoadoutPanel">Garage</button>
         <button id="pauseDebugTabControlsButton" class="pause-debug-tab-button" type="button" role="tab" aria-selected="false" aria-controls="pauseDebugControlsPanel">Controls</button>
       </div>
-      <section id="pauseDebugRuntimePanel" class="pause-debug-tab-panel active" role="tabpanel" aria-label="Runtime Stats">
+      <section id="pauseDebugRuntimePanel" class="pause-debug-tab-panel" role="tabpanel" aria-label="Runtime Stats">
         <pre id="pauseDebugRuntimeContent" class="pause-debug-pre">Runtime stats loading...</pre>
       </section>
       <section id="pauseDebugEventsPanel" class="pause-debug-tab-panel" role="tabpanel" aria-label="Event Log">
@@ -1234,7 +1235,7 @@
         </div>
         <div class="pause-debug-hint">Live tuning applies instantly while paused and after resuming.</div>
       </section>
-      <section id="pauseDebugInventoryPanel" class="pause-debug-tab-panel pause-inventory-panel" role="tabpanel" aria-label="Inventory">
+      <section id="pauseDebugInventoryPanel" class="pause-debug-tab-panel pause-inventory-panel active" role="tabpanel" aria-label="Inventory">
         <h2 id="pauseInventoryAnchor" tabindex="-1" class="menu-focus-anchor menu-focus-anchor-sr">Inventory</h2>
         <h2 id="pauseCargoAnchor" tabindex="-1" class="menu-focus-anchor menu-focus-anchor-sr">Cargo</h2>
         <div class="pause-inventory-toolbar" hidden aria-hidden="true">
@@ -1271,6 +1272,7 @@
         <div id="pauseControlsList" class="pause-controls-list"></div>
       </section>
     </div>
+    <button id="pauseToolsToggle" class="pause-button" type="button">Developer Tools</button>
     <button id="pauseResumeButton" class="pause-button" type="button">Resume Game</button>
     <button id="pauseExitButton" class="pause-button" type="button">Exit To Main Screen</button>
   </div>

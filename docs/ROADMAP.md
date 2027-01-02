@@ -321,7 +321,7 @@ The current pause, garage, inventory, controls, diagnostics, and developer-tool 
 
 ## D1.2 Separate Developer Tools from Player Pause
 
-Status: Not Started  
+Status: Implemented locally. See [browser checks](PAUSE_UI_AUDIT.md#d12-results).
 Priority: Critical  
 Dependencies: D1.1
 

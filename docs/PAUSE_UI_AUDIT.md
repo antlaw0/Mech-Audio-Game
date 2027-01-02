@@ -33,3 +33,9 @@ Inventory opens independently of Garage. Garage confirmation should restore the 
 3. Open console from game and pause. Exercise both editors, close topmost first, verify return focus, then check navigation and world map. Preserve developer access to logs, tuning, diagnostics export and overlays after separation.
 4. Use inventory without Garage. Test crate Take All, cancellation and reopening normal pause. Confirm and cancel a swap, unequip, reload and compare ground load and flight capacity independently.
 5. Check Resume, Escape and Exit separately. Verify simulation, input and audio resume once. Listen with NVDA for title, selected tab, dialog, action result and restored focus. Repeat live targeting and nearby explosion checks from the baseline.
+
+## D1.2 results
+
+Escape opens player tabs, initially Inventory. Choose Developer Tools before Resume to switch groups. Escape or Back to Pause restores the previous player section and focuses Developer Tools. Resume from either group restores gameplay. Live updates no longer reselect the current tab.
+
+Muted isolated Chrome checks passed for B1 forward and reverse traversal, Enter on Developer Tools, traversal of all four developer tabs, Live Tuning input retention through M and F2, Diagnostics focus, Escape twice to canvas, and Resume followed by reopening player pause. F4 produced a console dump. Fresh plasma shots showed Last Heat Gain 6.60 at 1x and 52.80 at 8x. Repeat with NVDA, Garage dialogs, container transfers and editors before release.
