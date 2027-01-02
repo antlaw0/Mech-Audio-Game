@@ -6,7 +6,7 @@ Snapshot: 3ea5170b331e06f0
 
 ## Approved scope
 
-D1.3 implemented locally. See the D1.3 results in the pause audit. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). B1 fixed in browser checks. Next is D1.4 authoritative mech status. Garage now lives under Developer Tools. B2–B4 and live checks remain open.
+D1.4 implemented locally. See the D1.4 results in the pause audit. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). B1 fixed in browser checks. Next is D1.5 read-only loadout inspection. Garage now lives under Developer Tools. B2 and B3 corrected. B4 and live checks remain open.
 
 ## Evidence and remaining work
 

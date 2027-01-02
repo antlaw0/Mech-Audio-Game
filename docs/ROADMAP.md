@@ -397,7 +397,7 @@ A semantic player-facing pause menu exists independently of developer tools.
 
 ## D1.4 Authoritative Mech Status
 
-Status: Not Started  
+Status: Implemented locally. See [status checks](PAUSE_UI_AUDIT.md#d14-results).
 Priority: Critical  
 Dependencies: D1.3
 

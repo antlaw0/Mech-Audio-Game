@@ -1,3 +1,4 @@
+import { describeMechStatus } from './mech-status.js'
 import { traceBody } /* shared hit geometry */ from './component-damage.js'
 import { navigateSubsystem, describeSelection, type AimCommand } /* locked controls */ from './subsystem-navigation.js'
 import { targetingCue, weaponReadiness } /* live weapon feedback */ from './targeting-feedback.js'
@@ -2863,12 +2864,34 @@ function startTestMap(): void {
     }
     if (tab === 'status') {
       const stats = getDevMechStatsSnapshot()
-      renderList('pauseVitals', [
-        'Health ' + player.hp.toFixed(1) + ' of ' + player.maxHp.toFixed(1),
-        'Energy ' + player.ep.toFixed(1) + ' of ' + stats.maxEP.toFixed(1),
-        'Heat ' + devCurrentHeat.toFixed(1) + ' of ' + stats.maxHeat.toFixed(1) + ' (' + getHeatStateLabel() + ')',
-        'Weight ' + stats.totalWeight.toFixed(1) + ' kg. Rated load ' + stats.ratedLoad.toFixed(1) + ' kg.'
-      ])
+      const flight = getFlightRuntimeProfile()
+      const armed = hasEquippedActiveRangedWeapon()
+      const groups = describeMechStatus({
+        stats,
+        parts: getAllDevParts().filter(({ slot }) => AGGREGATE_PART_SLOTS.has(slot)),
+        health: player.hp,
+        maxHealth: player.maxHp,
+        energy: player.ep,
+        energyState: getEnergyStateLabel(),
+        regen: getCurrentEnergyRegenPerSecond(stats.totalWeight, stats.ratedLoad),
+        heat: devCurrentHeat,
+        heatState: resolveHeatState(devCurrentHeat, devMaxHeat, devHeatState),
+        movement: getPlayerMovementStateLabel(),
+        mobilityType: getCurrentMovementArchetypeProfile().mobilityType,
+        loadState: getOverencumbranceTelemetry(stats.totalWeight, stats.ratedLoad).state,
+        lift: flight.liftCapacity,
+        flightOnline: canUseFlightSubsystem(),
+        flightLoadAllowed: canEngageFlightSubsystem(),
+        weapon: armed ? playerWeapon.name : 'none',
+        readiness: armed ? devReadiness : 'unavailable',
+        magazine: armed && playerWeapon.ammoResourcePerRound > 0
+          ? playerWeapon.ammoInClip + ' of ' + playerWeapon.clipSize : null,
+        ammo: getUniversalAmmoResource(),
+        locked: pilotLock.targetId !== null,
+        target: devTargetLockedName,
+        selection: targetLockState.selectedSubsystem
+      })
+      for (const [group, rows] of Object.entries(groups)) renderList('pauseStatus' + group, rows)
     } else if (tab === 'equipment') {
       renderList('pauseEquipment', getAllDevParts().map(({ slot, part }) =>
         slot + ' - ' + part.name + (part.online ? '' : ' (offline)')))
@@ -2895,7 +2918,7 @@ function startTestMap(): void {
         const panel = document.getElementById(button.getAttribute('aria-controls') ?? '')
         panel?.classList.toggle('active', id === nextTab)
       }
-      renderPlayerOverview(nextTab)
+      if (isPaused) renderPlayerOverview(nextTab)
     } // end if tab changed
 
     if (nextTab === 'loadout' && (tabChanged || forceLoadoutRender)) {
@@ -4831,7 +4854,8 @@ function startTestMap(): void {
 } // end function getDevMechStatsSnapshot
 
   const syncAuthoritativeMechStats = (): DevMechStatsSnapshot => {
-    syncGarageLoadoutToDevParts()
+    // Garage changes are synchronized at startup and by its store subscription.
+    // Rebuilding parts during a stat read erases runtime integrity and offline state.
     const snapshot = getDevMechStatsSnapshot()
 
     const previousMaxHp = Math.max(0, player.maxHp)
@@ -5577,29 +5601,15 @@ const applyMovementArchetypeToPart = (
     const predictedManagedWeight = getManagedGarageWeight(preview)
     const unmanagedWeight = Math.max(0, getDevTotalWeight() - currentManagedWeight)
     const predictedWeight = unmanagedWeight + predictedManagedWeight
-    const predictedMobilityType = (() => {
-      const predictedGroundMobilityInstanceId = preview.loadout.GroundMobility
-      if (!predictedGroundMobilityInstanceId) {
-        return getCurrentMovementArchetypeProfile().mobilityType
+    const groundId = preview.loadout.GroundMobility
+    if (groundId) {
+      const limit = getFinalPartStats(groundId).ratedLoad
+      if (limit == null || !Number.isFinite(limit)) {
+        warnings.push('Ground rated load unavailable.')
+      } else if (predictedWeight > limit) {
+        warnings.push('Ground carry limit exceeded: ' + predictedWeight.toFixed(1) + ' / ' + limit.toFixed(1) + ' kg.')
       }
-
-      const predictedGroundMobilityInstance = garageStore.getInstance(predictedGroundMobilityInstanceId)
-      const predictedGroundMobilityDefinition = predictedGroundMobilityInstance
-        ? garageStore.getDefinition(predictedGroundMobilityInstance.definitionId)
-        : null
-
-      const source = `${predictedGroundMobilityDefinition?.id ?? ''} ${predictedGroundMobilityDefinition?.name ?? ''}`
-      const inferred = inferMobilityTypeFromSource(source)
-      return inferred === 'Placeholder' ? getCurrentMovementArchetypeProfile().mobilityType : inferred
-    })()
-
-    const stats = syncAuthoritativeMechStats()
-const groundRatedLoad = getDevPartState('Movement')?.ratedLoad ?? 0
-if (predictedWeight > groundRatedLoad ) {
-  warnings.push(
-    `Ground carry limit exceeded: ${predictedWeight.toFixed(1)} / ${groundRatedLoad .toFixed(1)} kg.`
-  )
-}
+    }
     const predictedUtilityInstanceId = preview.loadout.Utility2
     let predictedFlightLiftCapacity = 0
     if (predictedUtilityInstanceId) {
@@ -5874,7 +5884,7 @@ const groundRatedLoad = getDevPartState('Movement')?.ratedLoad ?? 0
       `Turn Speed: ${turnSpeedDegrees.toFixed(2)} deg/s`,
       `Acceleration: ${devApproxAcceleration.toFixed(2)} m/s^2 (sampled)`,
       `Flight Thrust: ${(PLAYER_FLIGHT_SPEED * flightRuntimeProfile.speedMultiplier).toFixed(2)} (dynamic)`,
-      `Lift Capacity: ${getSharedFlightHeight().toFixed(2)} (placeholder)`,
+      `Lift Capacity: ${flightRuntimeProfile.liftCapacity.toFixed(1)} kg`,
       `Terrain Multiplier: ${movementProfile.terrainPenaltyMultiplier.toFixed(3)}`,
       '',
       'DEFENSE',
@@ -8559,6 +8569,7 @@ return [
         devParts.set(slot, createPlaceholderPart(slot))
       }
       resetCargoInventoryToDefaults()
+      syncGarageLoadoutToDevParts()
       applySubsystemIntegrityState()
       syncAuthoritativeMechStats()
       nextEventTag('Build reset to placeholder defaults')

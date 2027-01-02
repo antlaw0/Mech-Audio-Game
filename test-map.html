@@ -350,6 +350,15 @@
     }
     #pausePanelDialog :focus-visible { outline: 3px solid #ffe08b; outline-offset: 2px; }
     #pausePanelDialog.large-text :is(button, p, li, summary, .pause-controls-status) { font-size: 1.2rem; }
+    .mech-status {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+      gap: 1rem;
+      overflow-wrap: anywhere;
+    }
+    .mech-status section { min-width: 0; padding: 0.8rem; background: #03121d; }
+    .mech-status h4 { color: #8ceaff; margin: 0; font-size: 1.1em; }
+    .mech-status ul { margin: 0.4rem 0 0; padding-inline-start: 1.3rem; }
     .pause-readout { line-height: 1.6; color: #dcfaff; }
     .pause-readout li { padding: 4px 0; border-bottom: 1px solid #214355; }
     #pausePanelDialog [hidden] { display: none; }
@@ -1245,7 +1254,13 @@
       </section>
       <section id="pauseDebugStatusPanel" class="pause-debug-tab-panel pause-readout active" role="tabpanel" aria-label="Mech Status" tabindex="0">
         <h3>Mech Status</h3>
-        <ul id="pauseVitals"></ul>
+        <div class="mech-status" aria-live="off">
+          <section><h4>Condition</h4><ul id="pauseStatusCondition"></ul></section>
+          <section><h4>Resources</h4><ul id="pauseStatusResources"></ul></section>
+          <section><h4>Mobility</h4><ul id="pauseStatusMobility"></ul></section>
+          <section><h4>Defense</h4><ul id="pauseStatusDefense"></ul></section>
+          <section><h4>Combat</h4><ul id="pauseStatusCombat"></ul></section>
+        </div>
       </section>
       <section id="pauseDebugEquipmentPanel" class="pause-debug-tab-panel pause-readout" role="tabpanel" aria-label="Loadout" tabindex="0">
         <h3>Loadout</h3>

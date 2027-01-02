@@ -45,3 +45,9 @@ Muted isolated Chrome checks passed for B1 forward and reverse traversal, Enter 
 Escape opens Mech Status at the pause heading. Tab and Shift+Tab traverse controls. Left and Right, Home and End select sections on the tab row. Player sections are Mech Status, read-only Loadout, Inventory and Cargo, Map and Objectives, Controls and Accessibility, and Options. Options toggles larger pause text for this page session. Map shows coordinates and the selected destination. Full status detail belongs to D1.4. Garage is now under Developer Tools only. Player inventory retains Use and Drop where applicable.
 
 Muted Chrome checks covered six sections, navigation keys, M and F2 during pause, the larger text toggle, Developer Tools and Garage return, cancellation of F2 binding capture, Parts category focus, crate-only actions, Escape to canvas and reopening after a crate. Restore context visibility before focusing the heading. Verify announcements with NVDA separately.
+
+## D1.4 results
+
+Mech Status groups condition, resources, mobility, defense and combat under headings. main.ts supplies the runtime values to mech-status.ts on opening or selecting the section. The status list has live announcements off. Garage state loads on initialization, changes and reset. Rebuilding it on every stats refresh previously cleared offline and damaged parts.
+
+Muted Chrome checks on isolated profiles included a 360 px viewport without horizontal status overflow, firing plasma, locking a dummy and selecting its left arm, and firing a pistol with 9 of 10 rounds remaining. After part.set LeftHand integrity 20 and part.set Generator offline, opening pause twice across a resume and F3 retained both faults. Garage preview, status and F3 matched after Basic Wheels at 2008 kg total, 1600 kg ground and 1680 kg flight (B2 and B3). Repeat navigation with NVDA and magnification.
