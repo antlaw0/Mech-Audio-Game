@@ -293,7 +293,7 @@ Local handoff: at the documentation audit, `main` was 10 commits ahead of `dev` 
 
 ## D1.1 Define and Preserve Existing UI Behavior
 
-Status: Not Started  
+Status: Complete ([ownership and regression audit](PAUSE_UI_AUDIT.md))
 Priority: Critical  
 Dependencies: D0.2
 

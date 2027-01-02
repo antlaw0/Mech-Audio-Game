@@ -1,0 +1,35 @@
+# D1.1 Pause UI audit
+
+2027-01-02 against dev ffce9bf and [Windows baseline](CURRENT_STATE.md#11-return-to-development-smoke-test) 6764201. Source inspection unless specified in the baseline. No UI moved.
+
+## Ownership
+
+Under packages/client, test-map.html owns pauseOverlay, pauseMenuTitle and the tab buttons and panels. In src/test-map/main.ts the click listeners select via setPauseDebugActiveTab. For each key below substitute the key into pauseDebugTab{key}Button and pauseDebug{key}Panel. Selection, aria-selected, visibility and focus must agree.
+
+| Key | Audience and controls | Owner in main.ts and delegates | Intended entry focus |
+| --- | --- | --- | --- |
+| Runtime | Developer live telemetry | updatePauseDebugTabs → getRuntimeDebugOverlayLines, shared with F3 | pauseMenuTitle |
+| Events | Developer event history | devEventLog, nextEventTag | pauseMenuTitle |
+| Diagnostics | Developer status, log and export via diagnostics.export | getDiagnosticsStatusLines, pushDiagnosticLogEntry, clearDiagnosticsLog, diagnostic-report.ts | pauseDebugDiagnosticsContent, focusable |
+| Tuning | Developer numeric inputs for heat, regen, cooling, movement, stagger, traction, drift, melee dash, pitch, volume and pickup range/interval | syncPauseTuningInputs and applyPauseDebugTuningValues | pauseMenuTitle |
+| Inventory | Player supplies, resources, parts, use, drop, equip and container transfer | renderPauseInventoryTab populates pauseInventoryCategoryTabs, CardList, Summary and ActionStatus with the same prefix. useInventoryItem, dropInventoryItem, equipInventoryPart and pickupSystem | pauseInventoryAnchor or pauseCargoAnchor |
+| Loadout | Player Garage slots, comparisons, equip, remove, chips and confirmation. Separate developer catalog controls | renderPauseLoadoutTab → garageView.render(). createGarageView binds pauseLoadoutSlotList, Title, Content and Summary. src/ui/garage/index.ts owns slot buttons and dialog, store.ts holds state, PartCard.ts renders parts | pauseLoadoutTitle then garageModalTitle-* in dialog |
+| Controls | Player bindings and reassignment | renderPauseControlsTab and key capture with controls.ts defaults | pauseMenuTitle |
+
+Inventory opens independently of Garage. Garage confirmation should restore the triggering control. B1 currently pulls focus back to the tab anchor. Keep getFinalPartStats, syncGarageLoadoutToDevParts, applySubsystemIntegrityState and syncAuthoritativeMechStats in the existing equip path. For D1.4 inspect getDevMechStatsSnapshot for health, heat, energy, regeneration, weight, mobility, ammo and targeting. Resolve B2 and B3 before reusing preview or overlay values.
+
+## Transitions and keys
+
+- Escape toggles pause. enterPausedState clears input and pauses audio. setPauseOverlayVisible handles HUD visibility and accessibility. pauseResumeButton calls resumeGame to restore clock, audio, queued spawn handling and gameCanvas. pauseExitButton navigates to ./index.html. Keep isPaused authoritative for simulation and preserve accessibility-mode-manager.ts focus stack.
+- Enter near a container runs openContainerTransferOverlay, sets activeContainerTransferId and pauseOverlayMode, pushes pause focus and selects Inventory. closeContainerTransferOverlay pops and resumes. Check Escape through togglePause for stale transfer state.
+- Backquote opens developer console at devConsoleInput. consoleResumeOnClose distinguishes hidden pause during gameplay from returning to paused Resume. Developer enemyEditorModal (spawn dummy) and weaponEditorModal (weapon edit on) need independent focus containment.
+- Preserve binding capture and editable guards for input, textarea, select and contenteditable. Check map and typing guards before Escape handling for Garage modal, console, enemy editor, weapon editor, navigation and pause. Keep gameplayKeyboardInputEnabled gated by active surfaces. F2 map handling in input.ts precedes normal gameplay gating. M opens navigation at Cities during play. F5 saves, F3 toggles developer overlay, F4 dumps and F6 speaks overlay information.
+- Defaults in controls.ts include WASD movement, Space jump, Q boost, F flight, E sonar, Z/X/C/V scans, G/H/T/N energy, health, coordinates and destination, R melee and Tab reload. Keypad 0 fires, 5 locks, 4/6 turn and 8/2 pitch or navigate subsystems while locked. Top-row 5 or unlocked 8+2 recenters. Keypad 1/3/7/9 select left hand, right hand, left shoulder and right shoulder respectively.
+
+## Regression checklist for D1.2
+
+1. Fix B1 first. Each paused frame calls updatePauseDebugTabs → setPauseDebugActiveTab → enterUiMode even when selection is unchanged. Focus only on entry or deliberate transition. Wait several frames after every Tab and Shift+Tab on all seven tabs. Assert focus stays on the control, including after a dialog closes.
+2. Exercise every editable field with M, F2, Backquote, Escape and movement keys. Verify no unintended gameplay, reload or overlay. Rebind a control, cancel another and check conflicts.
+3. Open console from game and pause. Exercise both editors, close topmost first, verify return focus, then check navigation and world map. Preserve developer access to logs, tuning, diagnostics export and overlays after separation.
+4. Use inventory without Garage. Test crate Take All, cancellation and reopening normal pause. Confirm and cancel a swap, unequip, reload and compare ground load and flight capacity independently.
+5. Check Resume, Escape and Exit separately. Verify simulation, input and audio resume once. Listen with NVDA for title, selected tab, dialog, action result and restored focus. Repeat live targeting and nearby explosion checks from the baseline.

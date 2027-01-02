@@ -1,12 +1,12 @@
 # Local development handoff
 
-Branch: fix/keypad-targeting
-Base: b9a780aa457046ad5a13dc918a85f99576f45529
-Snapshot: 93a0dba863b25f02
+Branch: audit/d0-d1-ui
+Base: ffce9bf48be6832d101e31cf81a422484fb42576
+Snapshot: 3ea5170b331e06f0
 
 ## Approved scope
 
-Anthony approved Development Infrastructure through Phase 3. DI-07 covers the weapon timing pilot. DI-08 covers reusable task briefs and local model evaluation. The verified baseline was pushed to dev. Anthony authorized the next targeting step locally.
+D0 verification and D1.1 audit only. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). D1.2 should address B1 before extraction. B2–B4 and live checks remain open.
 
 ## Evidence and remaining work
 
@@ -30,7 +30,7 @@ Anthony approved Development Infrastructure through Phase 3. DI-07 covers the we
 
 - Anthony requested manual tracking across the full lockbox after off-angle tank shots stopped correcting. Manual direct fire now aims at the eligible intercept with existing spread and damage. Locked correction stays limited while turning. New off-axis and elevated lead tests reproduced the issue and passed after the fix. Playtest a pistol against a tank off-center at 10 and 15 units, then repeat behind cover and while locked.
 
-- Anthony reported the restored manual tracking worked much better and approved publishing all outstanding changes to dev. This supersedes earlier local-only notes. No main promotion. Remaining live checks include NVDA and nearby explosions. Finish the integrated D0.2 baseline and reconcile D0.3 evidence before the D1.1 pause and garage behavior inventory. See docs/ROADMAP.md section 5.
+- Anthony reported the restored manual tracking worked much better and approved publishing all outstanding changes to dev. This supersedes earlier local-only notes. No main promotion. Remaining live checks include NVDA and nearby explosions. D0 observations recorded and D1.1 mapped.
 
 ## Updating this handoff
 

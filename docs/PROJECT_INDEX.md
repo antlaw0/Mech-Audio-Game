@@ -149,3 +149,5 @@ Qwen formatted two bindings correctly. It ignored the timer offset and changed a
 | `scripts/apply-catalog-export.mjs` | Explicit, backed-up promotion of an exported catalog to source. |
 | `tests/` | Automated regression tests run by `npm test`. |
 | `tsconfig.tests.json` | Compiles TypeScript tests and production imports into ignored test output. |
+
+- [D1.1 pause UI ownership and regression checklist](PAUSE_UI_AUDIT.md)
