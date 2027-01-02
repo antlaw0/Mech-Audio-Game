@@ -91,6 +91,10 @@ function isStoredBindings(value: unknown): value is Partial<Record<ControlAction
   return typeof value === 'object' && value !== null
 } // end function isStoredBindings
 
+// Fixed menu, interaction and debug shortcuts are handled outside gameplay bindings.
+const interfaceKeys = new Set(['Backquote', 'KeyM', 'Escape', 'Enter', 'NumpadEnter', 'F3', 'F4', 'F5', 'F6'])
+export const isInterfaceKey = (code: string): boolean => interfaceKeys.has(code)
+
 /** Preserve custom bindings first, then assign conflict-free defaults. */
 export function resolveStoredBindings(value: unknown, legacy: boolean): ControlBindings {
   const defaults = createDefaultBindings()
@@ -99,7 +103,7 @@ export function resolveStoredBindings(value: unknown, legacy: boolean): ControlB
   const occupied = new Set<string>()
   for (const definition of CONTROL_BINDING_DEFINITIONS) {
     const code = stored[definition.id]
-    if (typeof code !== 'string' || !code.trim() || occupied.has(code)) {
+    if (typeof code !== 'string' || !code.trim() || isInterfaceKey(code) || occupied.has(code)) {
       continue
     } // end if stored binding unavailable
     if (legacy && LEGACY_CHANGED_DEFAULTS[definition.id] === code) {
@@ -111,7 +115,7 @@ export function resolveStoredBindings(value: unknown, legacy: boolean): ControlB
   for (const definition of CONTROL_BINDING_DEFINITIONS) {
     if (resolved[definition.id]) continue
     const alternatives = [defaults[definition.id], LEGACY_CHANGED_DEFAULTS[definition.id], ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter), ...Array.from('1234567890', digit => 'Digit' + digit), ...Array.from({ length: 24 }, /* end function-key range object */ (_, index) => 'F' + (index + 1))]
-    const code = alternatives.find(candidate => candidate && !occupied.has(candidate))
+    const code = alternatives.find(candidate => candidate && !isInterfaceKey(candidate) && !occupied.has(candidate))
     if (!code) throw new Error('No free control binding for ' + definition.id)
     resolved[definition.id] = code
     occupied.add(code)
@@ -159,7 +163,7 @@ export function getControlBinding(actionId: ControlActionId): string {
 
 export function setControlBinding(actionId: ControlActionId, nextCode: string): ControlBindings {
   const trimmedCode = nextCode.trim()
-  if (!trimmedCode) {
+  if (!trimmedCode || isInterfaceKey(trimmedCode)) {
     return getControlBindings()
   }
 

@@ -61,7 +61,7 @@ import type { EnemyId } from './enemies/enemyTypes.js'
 import { getSharedFlightHeight, setSharedFlightHeight } from './runtime-config.js'
 import type { InputState, TargetableEnemyRender, WeaponStats } from './types.js'
 import { PLAYER_MELEE_WEAPON_DEFINITIONS, PLAYER_WEAPON_DEFINITIONS, type PlayerMeleeWeaponDefinition, type PlayerWeaponDefinition } from './weapons.js'
-import { formatControlCode, getControlBindingDefinitions, getControlBindings, setControlBinding, type ControlActionId } from './controls.js'
+import { formatControlCode, getControlBindingDefinitions, getControlBindings, isInterfaceKey, setControlBinding, type ControlActionId } from './controls.js'
 import { bindInput } from './input.js'
 import { createDeveloperConsole } from './dev-console.js'
 import { accessibilityModeManager } from './accessibility-mode-manager.js'
@@ -2191,6 +2191,11 @@ function startTestMap(): void {
     } // end if pause panel dialog exists
   } // end function updatePauseOverlayContextUi
 
+  const mapHost = document.getElementById('pauseMapHost')
+  const releasePauseMap = (): void => {
+    if (mapHost?.childElementCount) worldMapOverlay.setVisible(false)
+  }
+
   const setPauseOverlayVisible = (visible: boolean): void => {
     if (!(pauseOverlayElement instanceof HTMLDivElement)) {
       return
@@ -2204,7 +2209,9 @@ function startTestMap(): void {
     pauseOverlayElement.style.display = visible ? 'flex' : 'none'
     pauseOverlayElement.setAttribute('aria-hidden', visible ? 'false' : 'true')
     if (!visible) {
+      releasePauseMap()
       pauseControlsCaptureActionId = null
+      pauseInventoryFocusHint = null
       closeGarageModals()
     }
     if (visible) {
@@ -2468,16 +2475,6 @@ function startTestMap(): void {
     garageView.render()
   } // end function renderPauseLoadoutTab
 
-  const getInventoryCardActionLabels = (category: ItemCategory): string[] => {
-    if (category === 'supplies') {
-      return ['Use', 'Drop']
-    }
-    if (category === 'resources') {
-      return ['Drop']
-    }
-    return ['Drop']
-  } // end function getInventoryCardActionLabels
-
   let pauseInventoryFocusHint: { itemId: string; actionLabel: string } | null = null
 
   const useInventoryItem = (itemId: string): void => {
@@ -2653,7 +2650,7 @@ function startTestMap(): void {
 
         const actionLabels = containerTransferMode
           ? ['Take']
-          : getInventoryCardActionLabels(activeCategory)
+          : entry.definition.useActionId === 'restore_ep' ? ['Use', 'Drop'] : ['Drop']
 
         for (const actionLabel of actionLabels) {
           const actionButton = document.createElement('button')
@@ -2711,18 +2708,16 @@ function startTestMap(): void {
         card.append(title, meta, description, actions)
         pauseInventoryCardListElement.append(card)
       } // end for each inventory stack card
+    }
 
-      if (pauseInventoryFocusHint) {
-        const selector = `.pause-inventory-action-button[data-item-id="${pauseInventoryFocusHint.itemId}"][data-action-label="${pauseInventoryFocusHint.actionLabel}"]`
-        const matchingButton = pauseInventoryCardListElement.querySelector<HTMLButtonElement>(selector)
-        if (matchingButton) {
-          matchingButton.focus()
-        } else {
-          const firstActionButton = pauseInventoryCardListElement.querySelector<HTMLButtonElement>('.pause-inventory-action-button')
-          firstActionButton?.focus()
-        } // end if matching action button remains available
-        pauseInventoryFocusHint = null
-      } // end if focus hint exists
+    if (pauseInventoryFocusHint) {
+      const { itemId, actionLabel } = pauseInventoryFocusHint
+      const sameAction = Array.from(pauseInventoryCardListElement.querySelectorAll('button'))
+        .find(button => button.dataset.itemId === itemId && button.dataset.actionLabel === actionLabel)
+      // Never move Enter to Drop on a different item after the last unit is used.
+      const nextFocus = sameAction ?? pauseInventoryCategoryTabsElement.querySelector<HTMLButtonElement>('[aria-selected=true]')
+      pauseInventoryFocusHint = null
+      nextFocus?.focus()
     }
 
     if (pauseInventorySummaryElement instanceof HTMLElement) {
@@ -2761,7 +2756,7 @@ function startTestMap(): void {
 
     const bindings = getControlBindings()
     const directions = [bindings.lookUp, bindings.lookDown, bindings.turnLeft, bindings.turnRight].map(formatControlCode).join(', ')
-    pauseControlsStatusElement.textContent = 'Select a binding and press Enter or Space to change it. '
+    pauseControlsStatusElement.textContent = 'Select a binding and press Enter or Space to change it. Escape cancels. Assigning a key already in use swaps the two bindings. '
       + formatControlCode(bindings.toggleTargetLock) + ' toggles target lock. While locked, '
       + directions + ' select parts up, down, left and right. '
       + formatControlCode(bindings.recenterPitch) + ' returns to general targeting. While unlocked it recenters pitch.'
@@ -2945,7 +2940,10 @@ function startTestMap(): void {
       for (const [group, rows] of Object.entries(groups)) renderList('pauseStatus' + group, rows)
     } else if (tab === 'equipment') {
       renderEquipment()
+    } else if (tab === 'options') {
+      refreshCueButtons()
     } else if (tab === 'map') {
+      if (mapHost) worldMapOverlay.setVisible(true, mapHost)
       const pos = mapToCenteredCoordinates(player.x, player.y)
       const destination = getDestinationPoi()
       const location = document.getElementById('pauseLocation')
@@ -2968,6 +2966,7 @@ function startTestMap(): void {
         const panel = document.getElementById(button.getAttribute('aria-controls') ?? '')
         panel?.classList.toggle('active', id === nextTab)
       }
+      if (nextTab !== 'map') releasePauseMap()
       if (isPaused) renderPlayerOverview(nextTab)
     } // end if tab changed
 
@@ -3200,12 +3199,16 @@ function startTestMap(): void {
   const closeNavigationMenu = (): void => {
     isNavigationMenuOpen = false
     updateNavigationOverlayVisibility(false)
+    if (isPaused && pauseDebugActiveTab === 'map') {
+      renderPlayerOverview('map')
+      document.getElementById('pauseNavigation')?.focus()
+    }
     clearGameplayInputs()
     uiAudio.play(UiSound.PopupClose)
   } // end function closeNavigationMenu
 
   const openNavigationMenu = (): void => {
-    if (isConsoleOpen || isEditorModalOpen || isWeaponEditorOpen || isPaused) {
+    if (isConsoleOpen || isEditorModalOpen || isWeaponEditorOpen || (isPaused && pauseDebugActiveTab !== 'map')) {
       return
     } // end if another modal interface is open
 
@@ -3842,6 +3845,40 @@ function startTestMap(): void {
     })
   } // end if close button exists
 
+  document.getElementById('pauseNavigation')?.addEventListener('click', openNavigationMenu)
+  document.getElementById('pauseSpeakDestination')?.addEventListener('click', speakCurrentDestinationStatus)
+  document.getElementById('pauseOpenControls')?.addEventListener('click', () => {
+    setPauseDebugActiveTab('controls')
+    pauseDebugTabControlsButtonElement?.focus()
+  })
+  document.getElementById('pauseOpenOptions')?.addEventListener('click', () => {
+    setPauseDebugActiveTab('options')
+    largeText?.focus()
+  })
+
+  const cueButtons = new Map<AudioCategory, HTMLButtonElement>()
+  const refreshCueButtons = (): void => {
+    for (const [category, button] of cueButtons) {
+      button.setAttribute('aria-pressed', String(audio.getCategoryEnabled(category)))
+    }
+  }
+  const cueLabels: Record<AudioCategory, string> = {
+    proximity: 'Proximity cues', objects: 'Object cues', enemies: 'Enemy cues', navigation: 'Navigation cues'
+  }
+  for (const category of Object.keys(cueLabels) as AudioCategory[]) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'pause-button'
+    button.textContent = cueLabels[category]
+    button.setAttribute('aria-label', cueLabels[category])
+    button.addEventListener('click', () => {
+      audio.setCategoryEnabled(category, !audio.getCategoryEnabled(category))
+      refreshCueButtons()
+    })
+    cueButtons.set(category, button)
+    document.getElementById('pauseAudioCues')?.append(button)
+  }
+
   const largeText = document.getElementById('pauseLargeText')
   largeText?.addEventListener('click', () => {
     const enabled = document.getElementById('pausePanelDialog')?.classList.toggle('large-text')
@@ -3974,10 +4011,20 @@ function startTestMap(): void {
 
     const action = pauseControlsCaptureActionId
     pauseControlsCaptureActionId = null
-    if (event.code !== 'Escape') setControlBinding(action, event.code)
+    const blocked = event.code !== 'Escape' && isInterfaceKey(event.code)
+    const previous = getControlBindings()
+    const conflict = getControlBindingDefinitions().find(entry => entry.id !== action && previous[entry.id] === event.code)
+    if (!blocked && event.code !== 'Escape') setControlBinding(action, event.code)
     renderPauseControlsTab()
     document.getElementById('pauseControlBinding-' + action)?.focus()
-    if (event.code !== 'Escape') announceControlBindingAssigned(action, event.code)
+    if (blocked && pauseControlsStatusElement) {
+      pauseControlsStatusElement.textContent = formatControlCode(event.code) + ' is reserved. Binding unchanged.'
+    } else if (event.code !== 'Escape') {
+      announceControlBindingAssigned(action, event.code)
+      if (conflict && pauseControlsStatusElement) {
+        pauseControlsStatusElement.textContent += ' ' + conflict.label + ' moved to ' + formatControlCode(previous[action]) + '.'
+      }
+    }
   }, true)
 
   renderNavigationPoiMenu()
@@ -9153,7 +9200,7 @@ return [
     if (isPaused) {
       updateRuntimeDebugOverlay()
       updatePauseDebugTabs()
-      if (isWorldMapVisible) {
+      if (worldMapOverlay.isVisible()) {
         const pausedCombatRender = getCombatRenderState(combatWorld)
         worldMapOverlay.renderFrame({
           player,

@@ -6,7 +6,7 @@ Snapshot: 3ea5170b331e06f0
 
 ## Approved scope
 
-D1.5 implemented locally. See the D1.5 results in the pause audit. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). B1 fixed in browser checks. Next is D1.6 integration of inventory, map, objectives, controls and options. Garage now lives under Developer Tools. B2 and B3 corrected. B4 and live checks remain open.
+D1.6 implemented locally. See the D1.6 results in the pause audit. Local dependency repair c70ccd6 and baseline 6764201. See [results](docs/CURRENT_STATE.md#11-return-to-development-smoke-test) and [pause audit](docs/PAUSE_UI_AUDIT.md). B1 fixed in browser checks. Next is D2.1 common world interaction. Garage now lives under Developer Tools. B2 and B3 corrected. B4 and live checks remain open.
 
 ## Evidence and remaining work
 

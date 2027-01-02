@@ -465,7 +465,7 @@ The player can inspect equipped parts and their current condition anywhere witho
 
 ## D1.6 Reuse Player Inventory, Map, Objectives, Controls, and Options
 
-Status: Not Started  
+Status: Implemented locally. See [integration checks](PAUSE_UI_AUDIT.md#d16-results).
 Priority: High  
 Dependencies: D1.3
 

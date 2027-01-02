@@ -1,3 +1,4 @@
+import { formatControlCode, getControlBinding } from './controls.js'
 import type { NavigationPoi } from './scene-layout.js'
 import type { EnemyRender, Player, SpriteObject, CombatEnemyRender } from './types.js'
 
@@ -17,7 +18,7 @@ interface WorldMapRenderArgs {
 
 interface WorldMapOverlaySystem {
   isVisible: () => boolean
-  setVisible: (visible: boolean) => void
+  setVisible: (visible: boolean, host?: HTMLElement) => void
   renderFrame: (args: WorldMapRenderArgs) => void
   dispose: () => void
 } // end interface WorldMapOverlaySystem
@@ -108,10 +109,15 @@ export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMap
 
   let isVisible = false
 
-  const setVisible = (visible: boolean): void => {
+  const setVisible = (visible: boolean, host?: HTMLElement): void => {
+    const parent = host ?? document.body
+    if (canvas.parentElement !== parent) parent.appendChild(canvas)
+    canvas.style.position = host ? 'static' : 'fixed'
+    canvas.style.width = host ? '100%' : '100vw'
+    canvas.style.height = host ? '100%' : '100vh'
     isVisible = visible
     canvas.style.display = visible ? 'block' : 'none'
-    canvas.style.pointerEvents = visible ? 'auto' : 'none'
+    canvas.style.pointerEvents = visible && !host ? 'auto' : 'none'
   } // end function setVisible
 
   const projectWorldPoint = (
@@ -135,8 +141,8 @@ export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMap
       return
     } // end if hidden
 
-    const cssWidth = Math.max(1, window.innerWidth)
-    const cssHeight = Math.max(1, window.innerHeight)
+    const cssWidth = Math.max(1, canvas.clientWidth)
+    const cssHeight = Math.max(1, canvas.clientHeight)
     const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1))
     const requiredWidth = Math.round(cssWidth * dpr)
     const requiredHeight = Math.round(cssHeight * dpr)
@@ -211,7 +217,7 @@ export function createWorldMapOverlay(args: WorldMapOverlayCreateArgs): WorldMap
     context.fillStyle = '#d4d4d4'
     context.font = '600 14px monospace'
     context.textBaseline = 'top'
-    context.fillText('WORLD MAP  |  F2 TO TOGGLE', 20, 14)
+    context.fillText(canvas.parentElement === document.body ? 'WORLD MAP  |  ' + formatControlCode(getControlBinding('toggleWorldMap')) + ' TO TOGGLE' : 'WORLD MAP', 20, 14)
 
     context.font = '12px monospace'
     context.fillStyle = '#8ecf8e'

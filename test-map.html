@@ -350,6 +350,13 @@
     }
     #pausePanelDialog :focus-visible { outline: 3px solid #ffe08b; outline-offset: 2px; }
     #pausePanelDialog.large-text :is(button, p, li, summary, .pause-controls-status) { font-size: 1.2rem; }
+    #pauseMapHost { height: clamp(15rem, 48vh, 42rem); margin-top: 1rem; }
+    #pauseMapHost canvas { display: block; }
+    .pause-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+    .pause-actions .pause-button { flex: 1 1 12rem; width: auto; margin: 0; }
+    #pauseDebugOptionsPanel [aria-pressed="true"] { border-color: #89efca; color: #89efca; }
+    #pauseDebugOptionsPanel [aria-pressed]::after { content: " - Off"; }
+    #pauseDebugOptionsPanel [aria-pressed="true"]::after { content: " - On"; }
     #pauseEquipment { list-style: none; padding: 0; overflow-wrap: anywhere; }
     #pauseEquipment summary { padding: 0.75rem; color: #a2f0ff; cursor: pointer; }
     #pauseEquipment details[open] { background: #03121d; padding-bottom: 1rem; }
@@ -1136,12 +1143,12 @@
 <body>
   <div id="targetingStatus" class="runtime-debug-sr" aria-live="off"></div>
 <canvas id="gameCanvas"></canvas>
-<div id="navigationOverlay" aria-hidden="true">
+<div id="navigationOverlay" role="dialog" aria-modal="true" aria-labelledby="navigationMenuAnchor" aria-hidden="true">
   <header class="navigation-panel" aria-label="Navigation Menu">
     <div class="navigation-header">
       <div>
         <h2 id="navigationMenuAnchor" tabindex="-1" class="navigation-title menu-focus-anchor">Navigation POI Menu</h2>
-        <div class="navigation-subtitle">M: Close Menu | Enter: Select Destination | N: Speak Destination Distance | V: Toggle Navigation Audio</div>
+        <div class="navigation-subtitle">Enter selects a destination. Escape or M closes Navigation.</div>
       </div>
       <div class="navigation-actions">
         <button id="navClearButton" class="navigation-action" type="button">Clear Destination</button>
@@ -1277,13 +1284,24 @@
       <section id="pauseDebugMapPanel" class="pause-debug-tab-panel pause-readout" role="tabpanel" aria-label="Map and Objectives" tabindex="0">
         <h3>Map and Objectives</h3>
         <p id="pauseLocation"></p>
-        <p id="pauseDestination"></p>
-        <p>Resume play to select a destination from Navigation or open the world map.</p>
+        <h4>Objectives</h4>
+        <p id="pauseDestination" aria-live="polite"></p>
+        <p>No mission objectives assigned.</p>
+        <div class="pause-actions">
+          <button type="button" class="pause-button" id="pauseNavigation">Choose destination</button>
+          <button type="button" class="pause-button" id="pauseSpeakDestination">Speak destination and distance</button>
+        </div>
+        <h4>World map</h4>
+        <div id="pauseMapHost" aria-hidden="true"></div>
       </section>
       <section id="pauseDebugOptionsPanel" class="pause-debug-tab-panel pause-readout" role="tabpanel" aria-label="Options">
         <h3>Options</h3>
+        <h4>Accessibility</h4>
         <button id="pauseLargeText" class="pause-button" type="button" aria-pressed="false">Larger pause text</button>
-        <p>This setting lasts until the page reloads.</p>
+        <p>Text size resets when you reload the page.</p>
+        <h4>Audio cues</h4>
+        <div id="pauseAudioCues" class="pause-actions"></div>
+        <button id="pauseOpenControls" class="pause-button" type="button">Key bindings and aiming by sound</button>
       </section>
       <section id="pauseDebugInventoryPanel" class="pause-debug-tab-panel pause-inventory-panel" role="tabpanel" aria-label="Inventory and Cargo">
         <h3 id="pauseInventoryAnchor" tabindex="-1" class="menu-focus-anchor menu-focus-anchor-sr">Inventory and Cargo</h3>
@@ -1312,6 +1330,7 @@
       </section>
       <section id="pauseDebugControlsPanel" class="pause-debug-tab-panel pause-controls-panel" role="tabpanel" aria-label="Controls and Accessibility">
         <h3>Controls and Accessibility</h3>
+        <button id="pauseOpenOptions" class="pause-button" type="button">Text size and audio cues</button>
         <div id="pauseControlsStatus" class="pause-controls-status" aria-live="assertive" aria-atomic="true">Select a control binding button, then press Enter, Space, or click to capture. Default controls use Numpad 5 for target lock, 1 and 3 for left and right hands, and 7 and 9 for left and right shoulders. While locked, Numpad 8, 2, 4 and 6 navigate parts. Top-row 5 returns to general targeting or recenters pitch when unlocked.</div>
         <details class="pause-controls-status">
           <summary>How to aim by sound</summary>
