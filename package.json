@@ -42,6 +42,7 @@
     "catalog:apply:latest": "node ./scripts/apply-latest-catalog-export.mjs"
   },
   "devDependencies": {
+    "bitecs": "0.3.40",
     "concurrently": "^9.2.1",
     "nodemon": "^3.1.14",
     "serve": "^14.2.6",
