@@ -435,7 +435,7 @@ The player can understand the mech's critical current state in one organized vie
 
 ## D1.5 Read-Only Loadout Inspection
 
-Status: Not Started  
+Status: Implemented locally. See [inspection checks](PAUSE_UI_AUDIT.md#d15-results).
 Priority: High  
 Dependencies: D1.3, D1.4
 

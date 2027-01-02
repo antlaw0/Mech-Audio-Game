@@ -51,3 +51,9 @@ Muted Chrome checks covered six sections, navigation keys, M and F2 during pause
 Mech Status groups condition, resources, mobility, defense and combat under headings. main.ts supplies the runtime values to mech-status.ts on opening or selecting the section. The status list has live announcements off. Garage state loads on initialization, changes and reset. Rebuilding it on every stats refresh previously cleared offline and damaged parts.
 
 Muted Chrome checks on isolated profiles included a 360 px viewport without horizontal status overflow, firing plasma, locking a dummy and selecting its left arm, and firing a pistol with 9 of 10 rounds remaining. After part.set LeftHand integrity 20 and part.set Generator offline, opening pause twice across a resume and F3 retained both faults. Garage preview, status and F3 matched after Basic Wheels at 2008 kg total, 1600 kg ground and 1680 kg flight (B2 and B3). Repeat navigation with NVDA and magnification.
+
+## D1.5 results
+
+On Loadout, Enter jumps to the first slot. Tab and Shift+Tab navigate slots. Enter or Space expands a summary. main.ts reads the ten managed slots and four weapon mounts from the Garage store. loadout-inspection.ts combines live subsystem integrity and readiness with separately labeled Garage-resolved stats, effects and chip support. Standby identifies an unselected weapon and does not promise immediate firing. Only Developer Tools exposes Garage editing.
+
+Muted Chrome checks covered Enter, reverse traversal, resume to canvas, an offline generator, Left Hand at 20 of 130 integrity, selected minigun and a swap to Basic Wheels with 1600 kg rated load. All 14 slots expanded at a 360 px viewport with no horizontal list overflow or editing controls. Repeat with NVDA for disclosure announcements.

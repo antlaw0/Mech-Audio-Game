@@ -350,6 +350,13 @@
     }
     #pausePanelDialog :focus-visible { outline: 3px solid #ffe08b; outline-offset: 2px; }
     #pausePanelDialog.large-text :is(button, p, li, summary, .pause-controls-status) { font-size: 1.2rem; }
+    #pauseEquipment { list-style: none; padding: 0; overflow-wrap: anywhere; }
+    #pauseEquipment summary { padding: 0.75rem; color: #a2f0ff; cursor: pointer; }
+    #pauseEquipment details[open] { background: #03121d; padding-bottom: 1rem; }
+    #pauseEquipment details[open] summary { background: #10394b; }
+    #pauseEquipment h4 { margin: 1rem 0 0 1rem; color: #8ceaff; }
+    #pauseEquipment ul { margin: 0.3rem 1rem; padding-inline-start: 1.2rem; }
+    #pauseEquipment ul li { border: 0; }
     .mech-status {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
@@ -1264,7 +1271,7 @@
       </section>
       <section id="pauseDebugEquipmentPanel" class="pause-debug-tab-panel pause-readout" role="tabpanel" aria-label="Loadout" tabindex="0">
         <h3>Loadout</h3>
-        <p>Installed equipment is read-only during play.</p>
+        <p>Enter on the Loadout tab jumps to the first slot. Press Enter or Space on a slot to inspect it. Integrity and readiness reflect combat. Resolved stats include Garage modifiers before situational effects.</p>
         <ul id="pauseEquipment"></ul>
       </section>
       <section id="pauseDebugMapPanel" class="pause-debug-tab-panel pause-readout" role="tabpanel" aria-label="Map and Objectives" tabindex="0">

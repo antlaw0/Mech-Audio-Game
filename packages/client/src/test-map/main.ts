@@ -1,3 +1,5 @@
+import { inspectPart, readableName, renderInspections, type Inspection } from './loadout-inspection.js'
+import { WEAPON_MOUNT_SLOTS, WEAPON_MOUNT_SLOT_LABELS } from '../data/parts/types.js'
 import { describeMechStatus } from './mech-status.js'
 import { traceBody } /* shared hit geometry */ from './component-damage.js'
 import { navigateSubsystem, describeSelection, type AimCommand } /* locked controls */ from './subsystem-navigation.js'
@@ -2854,6 +2856,55 @@ function startTestMap(): void {
     updatePauseControlsStatus()
   } // end function renderPauseControlsTab
 
+  const inspectMount = (slot: WeaponMountSlot): string[] => {
+    if (slot === 'LeftHand' && equippedMeleeWeapon) {
+      const readiness = !canUseMeleeSubsystem() ? 'Offline' : isOverheatShutdownActive() ? 'Overheated'
+        : activeMeleeDash ? 'Melee dash' : playerMeleeCooldownSeconds > 0 ? 'Recovering' : 'Ready'
+      return ['Melee, ' + readiness, 'Reach ' + equippedMeleeWeapon.reach]
+    }
+    const weapon = resolveWeaponFromSlot(slot)
+    if (!weapon) return ['Weapon unavailable']
+    const selected = slot === activeRangedSlot
+    const online = isMountOperational(slot)
+    const ammo = weapon.ammoResourcePerRound > 0
+    const readiness = !online ? 'Weapon offline' : selected ? devReadiness
+      : isOverheatShutdownActive() ? 'Overheated'
+      : ammo && weapon.ammoInClip <= 0 ? 'Empty'
+      : player.ep < (weapon.energyCostPerShot ?? 0) ? 'Low energy' : 'Standby'
+    const rows = [(selected ? 'Selected, ' : 'Not selected, ') + readiness]
+    if (ammo) rows.push('Magazine ' + weapon.ammoInClip + ' of ' + weapon.clipSize)
+    if (weapon.energyCostPerShot) rows.push('Energy cost per shot ' + weapon.energyCostPerShot)
+    return rows
+  }
+
+  const renderEquipment = (): void => {
+    const list = document.getElementById('pauseEquipment')
+    if (!list) return
+    const entries: Inspection[] = []
+    const addSlot = (label: string, slot: DevPartSlot, id?: string, mount?: WeaponMountSlot): void => {
+      if (!id) {
+        entries.push({ slot: label, summary: label + ', empty', groups: { Equipment: ['No part installed'] } })
+        return
+      }
+      try {
+        const stats = getFinalPartStats(id)
+        entries.push(inspectPart(label, getDevPartState(slot), stats, mount ? inspectMount(mount) : [],
+          chipId => garageStore.getDefinition(chipId)?.effectModifiers ?? []))
+      } catch {
+        entries.push({ slot: label, summary: label + ', unavailable', groups: { Equipment: ['Part data unavailable'] } })
+      }
+    }
+    const { loadout } = garageStore.getSnapshot()
+    for (const category of getManagedGarageCategories()) {
+      const slot = GARAGE_CATEGORY_TO_DEV_SLOT[category]
+      if (slot) addSlot(readableName(category), slot, loadout[category])
+    }
+    for (const mount of WEAPON_MOUNT_SLOTS) {
+      addSlot(WEAPON_MOUNT_SLOT_LABELS[mount], mount, garageStore.getEquippedInWeaponSlot(mount)?.instanceId, mount)
+    }
+    renderInspections(list, entries)
+  }
+
   const renderPlayerOverview = (tab: PauseDebugTabId): void => {
     const renderList = (id: string, rows: string[]): void => {
       document.getElementById(id)?.replaceChildren(...rows.map(text => {
@@ -2893,8 +2944,7 @@ function startTestMap(): void {
       })
       for (const [group, rows] of Object.entries(groups)) renderList('pauseStatus' + group, rows)
     } else if (tab === 'equipment') {
-      renderList('pauseEquipment', getAllDevParts().map(({ slot, part }) =>
-        slot + ' - ' + part.name + (part.online ? '' : ' (offline)')))
+      renderEquipment()
     } else if (tab === 'map') {
       const pos = mapToCenteredCoordinates(player.x, player.y)
       const destination = getDestinationPoi()
@@ -3816,6 +3866,12 @@ function startTestMap(): void {
       continue
     } // end if tab button missing
     button.addEventListener('keydown', event => {
+      if (tabId === 'equipment' && event.key === 'Enter') {
+        event.preventDefault()
+        setPauseDebugActiveTab('equipment')
+        document.querySelector<HTMLElement>('#pauseEquipment summary')?.focus()
+        return
+      }
       if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
       event.preventDefault()
       const tabs = pauseDebugTabButtons.filter(([element]) => element && !element.hidden)
@@ -5019,24 +5075,15 @@ function startTestMap(): void {
     }
   } // end function getFlightRuntimeProfile
 
-  const canUseRangedSubsystem = (): boolean => {
-    if (!hasEquippedActiveRangedWeapon()) {
-      return false
-    }
-
-    if (activeRangedSlot === 'RightHand') {
-      return areDevPartsOperational('RightArm', 'RightHand')
-    }
-    if (activeRangedSlot === 'LeftHand') {
-      return areDevPartsOperational('LeftArm', 'LeftHand')
-    }
-    if (activeRangedSlot === 'ShoulderLeft') {
-      return isDevPartOperational('ShoulderLeft')
-    }
-    return isDevPartOperational('ShoulderRight')
+  const isMountOperational = (slot: WeaponMountSlot): boolean => {
+    if (slot === 'RightHand') return areDevPartsOperational('RightArm', slot)
+    if (slot === 'LeftHand') return areDevPartsOperational('LeftArm', slot)
+    return isDevPartOperational(slot)
   }
 
-  const canUseMeleeSubsystem = (): boolean => areDevPartsOperational('LeftArm', 'LeftHand')
+  const canUseRangedSubsystem = (): boolean => hasEquippedActiveRangedWeapon() && isMountOperational(activeRangedSlot)
+
+  const canUseMeleeSubsystem = (): boolean => isMountOperational('LeftHand')
 
   const applySubsystemIntegrityState = (): void => {
     for (const { slot, part } of getAllDevParts()) {
