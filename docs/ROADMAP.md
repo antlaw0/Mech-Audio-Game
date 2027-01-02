@@ -121,7 +121,7 @@ AI assistants and the developer use a small, consistent set of active documents 
 
 ## D0.2 Fresh Local Baseline
 
-Status: In Progress
+Status: Recorded with [open checks and defects](CURRENT_STATE.md#11-return-to-development-smoke-test)
 Priority: Critical  
 Dependencies: D0.1
 
@@ -158,7 +158,7 @@ chore: record playable demo baseline
 
 ## D0.3 One-Command Verification
 
-Status: Implemented, Needs Verification
+Status: Verified on Windows after clean-install repair
 Priority: Critical  
 Dependencies: D0.2
 

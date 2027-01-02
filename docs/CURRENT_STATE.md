@@ -1,24 +1,6 @@
-# Mech Audio Game: Current Project State
+# Mech Audio current state
 
-Last document review: 2026-08-27
-Target branch: `dev`  
-Repository: `https://github.com/antlaw0/Mech-Audio-Game`
-
-## Important status note
-
-This file begins from a repository audit and the developer's recollection that most gameplay and the garage were working.
-
-It is **not yet a fresh local playtest record**.
-
-Until the return-to-development smoke test is completed, systems should be described as:
-
-- Implemented in source
-- Reported working previously
-- Awaiting current verification
-
-Do not silently promote an item to Verified Working without recording the date, branch, commit, and test result.
-
----
+2027-01-02 Windows baseline. Sections 3–10 retain the historical source audit. Prefer the new observations below where they differ.
 
 ## 1. Status Vocabulary
 
@@ -60,45 +42,11 @@ The current repository audit did not provide enough evidence.
 
 ## 2. Baseline Record
 
-Complete this section before beginning major feature work.
+Started clean on dev ffce9bf48be6832d101e31cf81a422484fb42576. Local audit/d0-d1-ui dependency fix c70ccd6. Windows NT 10.0.26300.0, Node 22.18.0, npm 10.9.3, Chrome 159.0.8154.113 headless, muted, isolated profiles, no NVDA. [Checklist](D0_BASELINE.md).
 
-```text
-Audit date:
-Branch:
-Commit:
-Node version:
-npm version:
-Operating system:
-Browser and version:
-Audio output:
-Assistive technology:
-```
+Clean clone npm ci passed but npm run verify exited nonzero naming component-damage and targeting-integration. Running the emitted component test reported ERR_MODULE_NOT_FOUND for bitecs from combat-ecs.js. Root .test-dist could not resolve the client-only installation. Reproduced once, blocking verification. Pinned the same 0.3.40 at root for tests in package.json and package-lock.json.
 
-### Baseline commands
-
-```text
-git status
-git branch --show-current
-git rev-parse HEAD
-node --version
-npm --version
-npm ci
-npm run verify
-npm run dev:playtest
-```
-
-### Automated results
-
-| Check | Status | Notes |
-|---|---|---|
-| Dependency installation | Automated Checks Passed | Passed with `npm ci` in the isolated baseline-development checkout; rerun on the integrated Windows `dev` commit |
-| Clean workspace build | Automated Checks Passed | `npm run verify` removes generated output and builds shared, client, then server in dependency order |
-| Authored-data validation | Automated Checks Passed | Parts catalog, item definitions, and loot-table references are checked without modifying source data |
-| Focused regression suite | Automated Checks Passed | 30 tests passed on the baseline-development branch |
-| Client startup | Not run for return audit | |
-| Server startup | Not run for return audit | |
-
----
+Retested both manifests in the clone with npm ci --offline --no-audit --no-fund, npm run verify and npm run scenario -- all. All passed, 27 test files and 12 scenarios. Primary checkout passed npm run typecheck and npm run verify with no authored data changes. Browser-free verification includes forced workspace build, 101 runtime modules, 41 parts and tests for authored items, loot references and quantities, seeded generation, part resolution, rated load, inventory, heat, energy and chunk coordinates.
 
 ## 3. Repository Architecture
 
@@ -335,108 +283,41 @@ These are the current high-level blockers to a playable demo.
 
 ## 11. Return-to-Development Smoke Test
 
-Record each item as Pass, Broken, Uncertain, or Not Implemented.
-
-### Startup
-
-- [ ] Clean dependency installation succeeds.
-- [ ] Type checking succeeds.
-- [ ] Workspace build succeeds.
-- [ ] Playtest stack starts.
-- [ ] Test map loads without a blocking console error.
-- [ ] Audio can be initialized.
-- [ ] Pause and resume work.
-
-### Movement
-
-- [ ] Forward and reverse movement work.
-- [ ] Strafe works when supported.
-- [ ] Turning works.
-- [ ] Collision prevents invalid movement.
-- [ ] Ground mobility uses current movement-part values.
-- [ ] Flight works when allowed.
-- [ ] Overweight flight is blocked.
-
-### Combat
-
-- [ ] Each player weapon fires.
-- [ ] Melee works.
-- [ ] Enemies can be spawned or encountered.
-- [ ] Enemies attack.
-- [ ] Player damage is applied.
-- [ ] Enemy damage is applied.
-- [ ] Heat and energy react correctly.
-- [ ] Overheat and starvation restrictions work.
-
-### Targeting and missiles
-
-- [ ] Target acquisition is stable.
-- [ ] Lock progression changes with aim.
-- [ ] Lock audio is understandable.
-- [ ] Subsystem selection works at the correct lock stage.
-- [ ] Hostile missile warnings escalate and clear.
-- [ ] Player and hostile missile guidance works.
-- [ ] Terrain affects explosion exposure.
-
-### Inventory and garage
-
-- [ ] Pickups can be collected.
-- [ ] Inventory reflects collection.
-- [ ] Containers work.
-- [ ] Inventory persists as expected.
-- [ ] Garage opens.
-- [ ] Parts can be equipped and unequipped.
-- [ ] Resolved stats update.
-- [ ] Ground `ratedLoad` remains authoritative.
-- [ ] Garage state persists as expected.
-
-### World and UI
-
-- [ ] World streaming transitions do not break gameplay.
-- [ ] Navigation points of interest work.
-- [ ] World map overlay works.
-- [ ] Developer overlay works.
-- [ ] Developer console works.
-- [ ] Editable controls suppress gameplay hotkeys.
-- [ ] Tab and Shift+Tab remain inside the correct active UI.
-- [ ] Closing a UI restores logical focus.
-
----
+| Area | Result | Observation |
+| --- | --- | --- |
+| Clean install, typecheck, build and tests | Pass | After fix in section 2. |
+| Cold startup | Uncertain | run.bat duplicate guard exited 1. Preserved existing stack on 3000 and 8080. |
+| Test map, pause, resume and overlays | Pass | localhost:3000/test-map.html loaded without blocking exception. Escape focused pauseMenuTitle then gameCanvas. F3 runtime, Backquote console and F2 map opened. Map width 0 → 764 → 0. |
+| Audio initialization, guidance and NVDA | Uncertain | Needs listening session. |
+| Movement | Pass | W then S changed X 0 → 0.3 → 0.1. A moved Y to 0.2. Numpad6 turned 22.1 degrees. |
+| Collision and continuous streaming | Uncertain | Edge attempt interrupted by pause. Teleport changed observer 6,15 → 10,12 and return worked. |
+| Navigation | Pass | M focused Cities. Selected NovaCity by button, HUD distance 263.9. Escape restored canvas. |
+| Mobility and flight | Pass | Wheels changed stability 1 → 0.82 and speed modifier 1 → 1.22. Default 2038 kg stayed grounded with F. Weightless override allowed ascent to 3.25. |
+| Sample fire and melee | Pass | Pistol clip 10 → 9, minigun 300 → 280, plasma left 70.8 EP. R dashed to 6.17, -2.51. |
+| Full weapon catalog and melee contact | Uncertain | Sample only. |
+| Heat, energy and shutdown | Pass | Heat rose to 2.6 and 3.4. EP recovered 92 → 93. Forced heat 100, fire blocked at 80.3 Overheated without EP spend, cooled to 38.9. Forced zero EP during shutdown. |
+| Independent starvation and intermediate restrictions | Uncertain | Repeat zero EP while cool. |
+| Multiple enemy types, attacks, player damage, enemy damage and kills | Uncertain | Automated coverage and prior dummy damage only. Repeat live. |
+| Acquisition, switching and subsystem choice | Uncertain | Prior T4 dummy lock, arm selection and release. Repeat across moving targets. |
+| Staged lock progression | Not Implemented | Replaced by explicit lock and directional subsystem selection. |
+| Hostile warnings, missile guidance both ways, explosions and terrain | Uncertain | Automated threat and splash checks. Listen for escalation and clearance and compare exposed and shielded targets live. |
+| Pickup, inventory and container | Pass | Loose ammo added 40. Enter opened crate at pauseCargoAnchor with 69 ammo and one repair. Take All returned to game with 1309 ammo. |
+| Cargo reload | Broken | B4 against persistent cargo expectation. |
+| Garage, equip, unequip and persistence | Pass | Escape then Garage by button. Confirmed Wheels, reload retained them, unequip emptied slot. Runtime rated load 2000 → 1600 kg independent of jetpack. |
+| Preview and lift display | Broken | B2 and B3. |
+| Editable hotkeys | Uncertain | Console retained focus for M and F2. Backquote closed it. Escape restored canvas. B1 prevents full field and gameplay leakage checks. |
+| Tab, Shift+Tab and modal focus return | Broken | B1. |
 
 ## 12. Audit Findings
 
-Use this section during the first return session.
+Browser observations in packages/client/src/test-map/main.ts. No corresponding exception observed or diagnostic export captured.
 
-### Confirmed working
+- **B1. Pause keyboard blocker.** Escape then Tab and Shift+Tab should leave focus on navigable controls. Runtime button briefly received focus before pauseMenuTitle reclaimed it. Repeated across seven tabs including Tuning input and Garage dialog return. Inspect updatePauseDebugTabs calling setPauseDebugActiveTab every paused frame.
+- **B2. Incorrect swap warning.** Garage → Ground Mobility → Basic Wheels from Legs. Expected proposed 2008 / 1600 kg. Preview showed 2008 / 2000, confirmed runtime 1600. Reverse also used old limit. getGarageEquipValidation reads current Movement. Equip still possible.
+- **B3. Developer display, nonblocking.** F3 with Basic Jetpack showed Lift Capacity 3.00 instead of 1680 kg on default build. getRuntimeDebugOverlayLines uses getSharedFlightHeight. Compare getFlightRuntimeProfile.
+- **B4. Possible progression blocker.** Run `pickup.spawn loose ammo_resource 40 auto` then F5. Expected retained pickup if cargo persists. Ammo 1200 → 1240 → 1200 in one reload. Check savePlayerRuntimeSnapshot and inventory initialization against intended save scope.
 
-- None recorded for the new baseline yet.
-
-### Broken
-
-- None recorded for the new baseline yet.
-
-### Uncertain
-
-- All implemented systems remain uncertain until the new baseline pass.
-
-### Newly discovered defects
-
-Add one entry per defect:
-
-```text
-ID:
-Title:
-Status:
-Reproduction:
-Expected:
-Actual:
-Likely owner:
-Severity:
-Demo blocker:
-Evidence:
-```
-
----
+First implementation ticket for D1.2 is B1. Separate refresh from focus transitions before moving developer tools.
 
 ## 13. Update Rules
 
