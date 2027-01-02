@@ -39,3 +39,9 @@ Inventory opens independently of Garage. Garage confirmation should restore the 
 Escape opens player tabs, initially Inventory. Choose Developer Tools before Resume to switch groups. Escape or Back to Pause restores the previous player section and focuses Developer Tools. Resume from either group restores gameplay. Live updates no longer reselect the current tab.
 
 Muted isolated Chrome checks passed for B1 forward and reverse traversal, Enter on Developer Tools, traversal of all four developer tabs, Live Tuning input retention through M and F2, Diagnostics focus, Escape twice to canvas, and Resume followed by reopening player pause. F4 produced a console dump. Fresh plasma shots showed Last Heat Gain 6.60 at 1x and 52.80 at 8x. Repeat with NVDA, Garage dialogs, container transfers and editors before release.
+
+## D1.3 results
+
+Escape opens Mech Status at the pause heading. Tab and Shift+Tab traverse controls. Left and Right, Home and End select sections on the tab row. Player sections are Mech Status, read-only Loadout, Inventory and Cargo, Map and Objectives, Controls and Accessibility, and Options. Options toggles larger pause text for this page session. Map shows coordinates and the selected destination. Full status detail belongs to D1.4. Garage is now under Developer Tools only. Player inventory retains Use and Drop where applicable.
+
+Muted Chrome checks covered six sections, navigation keys, M and F2 during pause, the larger text toggle, Developer Tools and Garage return, cancellation of F2 binding capture, Parts category focus, crate-only actions, Escape to canvas and reopening after a crate. Restore context visibility before focusing the heading. Verify announcements with NVDA separately.

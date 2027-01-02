@@ -50,7 +50,7 @@ export function bindInput(
     } // end if world map toggle key
 
     if (isInputBlocked()) {
-      if (shouldPreventDefault(event.code)) {
+      if (shouldPreventDefault(event.code) && !(event.target instanceof Element && event.target.closest('button, summary'))) {
         event.preventDefault()
       } // end if prevent default while blocked
       return

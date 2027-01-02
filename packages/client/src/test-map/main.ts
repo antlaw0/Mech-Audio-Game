@@ -173,7 +173,7 @@ interface KnownPoi {
   position: WorldPosition
 } // end interface KnownPoi
 
-type PauseDebugTabId = 'runtime' | 'events' | 'diagnostics' | 'tuning' | 'inventory' | 'loadout' | 'controls'
+type PauseDebugTabId = 'status' | 'equipment' | 'map' | 'options' | 'runtime' | 'events' | 'diagnostics' | 'tuning' | 'inventory' | 'loadout' | 'controls'
 type PauseOverlayMode = 'pause' | 'container-transfer'
 const EMERGENCY_COOLING_ENGAGE_RATIO = 0.95
 const EMERGENCY_COOLING_DISENGAGE_RATIO = 0.7
@@ -438,15 +438,10 @@ function startTestMap(): void {
   const pauseDebugTabInventoryButtonElement = document.getElementById('pauseDebugTabInventoryButton')
   const pauseDebugTabLoadoutButtonElement = document.getElementById('pauseDebugTabLoadoutButton')
   const pauseDebugTabControlsButtonElement = document.getElementById('pauseDebugTabControlsButton')
-  const pauseDebugRuntimePanelElement = document.getElementById('pauseDebugRuntimePanel')
-  const pauseDebugEventsPanelElement = document.getElementById('pauseDebugEventsPanel')
-  const pauseDebugDiagnosticsPanelElement = document.getElementById('pauseDebugDiagnosticsPanel')
-  const pauseDebugTuningPanelElement = document.getElementById('pauseDebugTuningPanel')
   const pauseDebugInventoryPanelElement = document.getElementById('pauseDebugInventoryPanel')
   const pauseInventoryAnchorElement = document.getElementById('pauseInventoryAnchor')
   const pauseCargoAnchorElement = document.getElementById('pauseCargoAnchor')
   const pauseDebugLoadoutPanelElement = document.getElementById('pauseDebugLoadoutPanel')
-  const pauseDebugControlsPanelElement = document.getElementById('pauseDebugControlsPanel')
   const pauseDebugRuntimeContentElement = document.getElementById('pauseDebugRuntimeContent')
   const pauseDebugEventsContentElement = document.getElementById('pauseDebugEventsContent')
   const pauseDebugDiagnosticsContentElement = document.getElementById('pauseDebugDiagnosticsContent')
@@ -783,7 +778,7 @@ function startTestMap(): void {
   let devProjectileCount = 0
   let isRuntimeDebugOverlayVisible = false
   let pauseOverlayMode: PauseOverlayMode = 'pause'
-  let pauseDebugActiveTab: PauseDebugTabId = 'inventory'
+  let pauseDebugActiveTab: PauseDebugTabId = 'status'
   let pauseInventoryActiveCategory: ItemCategory = 'supplies'
   let pauseInventoryActionStatus = 'Inventory ready.'
   let pauseContainerInventoryActiveCategory: ItemCategory = 'supplies'
@@ -2111,6 +2106,8 @@ function startTestMap(): void {
   const updatePauseOverlayContextUi = (): void => {
     const containerMode = pauseOverlayMode === 'container-transfer'
     const containerName = getActiveContainerTransferName()
+    if (pauseCargoAnchorElement) pauseCargoAnchorElement.hidden = !containerMode
+    if (pauseInventoryAnchorElement) pauseInventoryAnchorElement.hidden = containerMode
 
     // Hide the entire toolbar wrapper (and all its children) in pause mode so
     // screen readers never perceive the container UI while the pause menu is active.
@@ -2204,16 +2201,19 @@ function startTestMap(): void {
     pauseOverlayElement.style.display = visible ? 'flex' : 'none'
     pauseOverlayElement.setAttribute('aria-hidden', visible ? 'false' : 'true')
     if (!visible) {
+      pauseControlsCaptureActionId = null
       closeGarageModals()
     }
     if (visible) {
+      // Restore the heading hidden by container mode before requesting focus.
+      updatePauseOverlayContextUi()
       accessibilityModeManager.openMenu('pauseOverlay')
     } else {
       accessibilityModeManager.closeMenu('pauseOverlay')
     }
 
     if (visible) {
-      updatePauseOverlayContextUi()
+      renderPlayerOverview(pauseDebugActiveTab)
       updatePauseDebugTabs()
       if (pauseDebugActiveTab === 'inventory') {
         renderPauseInventoryTab()
@@ -2472,7 +2472,7 @@ function startTestMap(): void {
     if (category === 'resources') {
       return ['Drop']
     }
-    return ['Equip', 'Drop']
+    return ['Drop']
   } // end function getInventoryCardActionLabels
 
   let pauseInventoryFocusHint: { itemId: string; actionLabel: string } | null = null
@@ -2524,159 +2524,6 @@ function startTestMap(): void {
     announceInventoryInteraction(pauseInventoryActionStatus, { cuePath: resolveInventoryItemCuePath(itemId), speak: true })
   } // end function dropInventoryItem
 
-  type InventoryPartEquipTarget =
-    | {
-        kind: 'category'
-        category: PartCategory
-        preferredDefinitionIds: string[]
-      }
-    | {
-        kind: 'weapon'
-        category: 'HandWeapon' | 'ShoulderWeapon'
-        slotPreferences: WeaponMountSlot[]
-        preferredDefinitionIds: string[]
-      }
-
-  const INVENTORY_PART_EQUIP_TARGETS: Record<string, InventoryPartEquipTarget> = {
-    spare_head_mk1: {
-      kind: 'category',
-      category: 'Head',
-      preferredDefinitionIds: ['basic.head']
-    },
-    spare_computer_mk1: {
-      kind: 'category',
-      category: 'Computer',
-      preferredDefinitionIds: ['basic.computer']
-    },
-    spare_core_mk1: {
-      kind: 'category',
-      category: 'Core',
-      preferredDefinitionIds: ['basic.exoshell']
-    },
-    spare_generator_mk1: {
-      kind: 'category',
-      category: 'Generator',
-      preferredDefinitionIds: ['basic.generator']
-    },
-    spare_thermal_regulator_mk1: {
-      kind: 'category',
-      category: 'ThermalRegulator',
-      preferredDefinitionIds: ['basic.thermal']
-    },
-    spare_left_arm_mk1: {
-      kind: 'category',
-      category: 'LeftArm',
-      preferredDefinitionIds: ['basic.left-arm']
-    },
-    spare_right_arm_mk1: {
-      kind: 'category',
-      category: 'RightArm',
-      preferredDefinitionIds: ['basic.right-arm']
-    },
-    spare_utility1_mk1: {
-      kind: 'category',
-      category: 'Utility1',
-      preferredDefinitionIds: ['basic.utility1']
-    },
-    spare_utility2_mk1: {
-      kind: 'category',
-      category: 'Utility2',
-      preferredDefinitionIds: ['basic.jetpack']
-    },
-    spare_hand_weapon_pistol_mk1: {
-      kind: 'weapon',
-      category: 'HandWeapon',
-      slotPreferences: ['RightHand', 'LeftHand'],
-      preferredDefinitionIds: ['basic.pistol']
-    },
-    spare_shoulder_weapon_minigun_mk1: {
-      kind: 'weapon',
-      category: 'ShoulderWeapon',
-      slotPreferences: ['ShoulderLeft', 'ShoulderRight'],
-      preferredDefinitionIds: ['basic.minigun']
-    }
-  }
-
-  const resolveInventoryPartEquipTarget = (itemId: string): InventoryPartEquipTarget | null => {
-    return INVENTORY_PART_EQUIP_TARGETS[itemId] ?? null
-  } // end function resolveInventoryPartEquipTarget
-
-  const resolveGarageDefinitionForCategory = (category: PartCategory, preferredDefinitionIds: string[]): PartDefinition | null => {
-    for (const definitionId of preferredDefinitionIds) {
-      const preferredDefinition = garageStore.getDefinition(definitionId)
-      if (preferredDefinition && preferredDefinition.category === category && !preferredDefinition.deprecated) {
-        return preferredDefinition
-      }
-    } // end for each preferred definition id
-    return garageStore.getDefinitionsByCategory(category).find((definition) => !definition.deprecated) ?? null
-  } // end function resolveGarageDefinitionForCategory
-
-  const equipInventoryPart = (itemId: string): void => {
-    if (cargoInventory.getQuantity(itemId) <= 0) {
-      pauseInventoryActionStatus = 'No item available to equip.'
-      announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-      return
-    }
-
-    const target = resolveInventoryPartEquipTarget(itemId)
-    if (!target) {
-      pauseInventoryActionStatus = 'No equip mapping is configured for this inventory part yet.'
-      nextEventTag(`Equip mapping missing for ${itemId}`)
-      announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-      return
-    }
-
-    const selectedDefinition = resolveGarageDefinitionForCategory(target.category, target.preferredDefinitionIds)
-    if (!selectedDefinition) {
-      pauseInventoryActionStatus = `No ${target.category} definitions are available in garage catalog.`
-      nextEventTag(`Equip failed for ${itemId}: missing catalog definition`)
-      announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-      return
-    }
-
-    if (target.kind === 'category') {
-      const equippedInstance = garageStore.getEquippedInstance(target.category)
-      const equippedDefinition = equippedInstance ? garageStore.getDefinition(equippedInstance.definitionId) : null
-      if (equippedDefinition?.id === selectedDefinition.id) {
-        pauseInventoryActionStatus = `${selectedDefinition.name} is already equipped.`
-        announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-        return
-      }
-
-      const instance = garageStore.createInstanceFromDefinition(selectedDefinition.id)
-      garageStore.equipInstance(target.category, instance.instanceId)
-    } else {
-      const matchingSlot = target.slotPreferences.find((slot) => {
-        const equippedInstance = garageStore.getEquippedInWeaponSlot(slot)
-        const equippedDefinition = equippedInstance ? garageStore.getDefinition(equippedInstance.definitionId) : null
-        return equippedDefinition?.id === selectedDefinition.id
-      })
-      if (matchingSlot) {
-        pauseInventoryActionStatus = `${selectedDefinition.name} is already equipped in ${matchingSlot}.`
-        announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-        return
-      }
-
-      const targetSlot = target.slotPreferences[0] ?? null
-      if (!targetSlot) {
-        pauseInventoryActionStatus = 'No compatible weapon slot is available for this item.'
-        announceInventoryInteraction(pauseInventoryActionStatus, { speak: true })
-        return
-      }
-
-      const instance = garageStore.createInstanceFromDefinition(selectedDefinition.id)
-      garageStore.equipToWeaponSlot(targetSlot, instance.instanceId)
-    }
-
-    syncGarageLoadoutToDevParts()
-    applySubsystemIntegrityState()
-    syncAuthoritativeMechStats()
-    cargoInventory.removeItem(itemId, 1)
-    pauseInventoryActionStatus = `Equipped ${selectedDefinition.name}.`
-    nextEventTag(`Equipped ${selectedDefinition.name} from inventory part ${itemId}`)
-    announceInventoryInteraction(pauseInventoryActionStatus, { cuePath: INVENTORY_AUDIO_CUE_PATHS.equip, speak: true })
-  } // end function equipInventoryPart
-
   const renderPauseInventoryTab = (): void => {
     if (!(pauseInventoryCategoryTabsElement instanceof HTMLElement) || !(pauseInventoryCardListElement instanceof HTMLElement)) {
       return
@@ -2709,6 +2556,7 @@ function startTestMap(): void {
           pauseInventoryActiveCategory = category
         }
         renderPauseInventoryTab()
+        pauseInventoryCategoryTabsElement.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
       })
       pauseInventoryCategoryTabsElement.append(categoryButton)
     } // end for each inventory category
@@ -2849,8 +2697,6 @@ function startTestMap(): void {
               useInventoryItem(entry.stack.itemId)
             } else if (actionLabel === 'Drop') {
               dropInventoryItem(entry.stack.itemId)
-            } else if (actionLabel === 'Equip') {
-              equipInventoryPart(entry.stack.itemId)
             }
 
             renderPauseInventoryTab()
@@ -2955,7 +2801,7 @@ function startTestMap(): void {
       const sectionElement = document.createElement('section')
       sectionElement.className = 'pause-controls-section'
 
-      const sectionTitleElement = document.createElement('h3')
+      const sectionTitleElement = document.createElement('h4')
       sectionTitleElement.className = 'pause-controls-section-title'
       sectionTitleElement.textContent = sectionName
       sectionElement.append(sectionTitleElement)
@@ -2989,7 +2835,7 @@ function startTestMap(): void {
         bindingButtonElement.dataset.actionId = definition.id
         bindingButtonElement.dataset.captureState = pauseControlsCaptureActionId === definition.id ? 'active' : 'idle'
         bindingButtonElement.setAttribute('aria-pressed', pauseControlsCaptureActionId === definition.id ? 'true' : 'false')
-        bindingButtonElement.setAttribute('aria-labelledby', `${labelElement.id} ${descriptionElement.id}`)
+        bindingButtonElement.setAttribute('aria-labelledby', `${labelElement.id} ${bindingButtonElement.id}`)
         bindingButtonElement.setAttribute('aria-describedby', descriptionElement.id)
 
         bindingButtonElement.addEventListener('click', () => {
@@ -3007,41 +2853,49 @@ function startTestMap(): void {
     updatePauseControlsStatus()
   } // end function renderPauseControlsTab
 
+  const renderPlayerOverview = (tab: PauseDebugTabId): void => {
+    const renderList = (id: string, rows: string[]): void => {
+      document.getElementById(id)?.replaceChildren(...rows.map(text => {
+        const item = document.createElement('li')
+        item.textContent = text
+        return item
+      }))
+    }
+    if (tab === 'status') {
+      const stats = getDevMechStatsSnapshot()
+      renderList('pauseVitals', [
+        'Health ' + player.hp.toFixed(1) + ' of ' + player.maxHp.toFixed(1),
+        'Energy ' + player.ep.toFixed(1) + ' of ' + stats.maxEP.toFixed(1),
+        'Heat ' + devCurrentHeat.toFixed(1) + ' of ' + stats.maxHeat.toFixed(1) + ' (' + getHeatStateLabel() + ')',
+        'Weight ' + stats.totalWeight.toFixed(1) + ' kg. Rated load ' + stats.ratedLoad.toFixed(1) + ' kg.'
+      ])
+    } else if (tab === 'equipment') {
+      renderList('pauseEquipment', getAllDevParts().map(({ slot, part }) =>
+        slot + ' - ' + part.name + (part.online ? '' : ' (offline)')))
+    } else if (tab === 'map') {
+      const pos = mapToCenteredCoordinates(player.x, player.y)
+      const destination = getDestinationPoi()
+      const location = document.getElementById('pauseLocation')
+      const objective = document.getElementById('pauseDestination')
+      if (location) location.textContent = 'Position X ' + pos.x.toFixed(1) + ', Y ' + pos.y.toFixed(1)
+      if (objective) objective.textContent = destination
+        ? 'Destination ' + destination.name + ', ' + Math.round(Math.hypot(destination.position.x - player.x, destination.position.y - player.y)) + ' world units away.'
+        : 'No navigation objective selected.'
+    }
+  }
+
   const setPauseDebugActiveTab = (nextTab: PauseDebugTabId, forceLoadoutRender = false): void => {
     const tabChanged = pauseDebugActiveTab !== nextTab
     pauseDebugActiveTab = nextTab
     if (tabChanged) {
-      const buttonState = [
-        { button: pauseDebugTabRuntimeButtonElement, selected: nextTab === 'runtime' },
-        { button: pauseDebugTabEventsButtonElement, selected: nextTab === 'events' },
-        { button: pauseDebugTabDiagnosticsButtonElement, selected: nextTab === 'diagnostics' },
-        { button: pauseDebugTabTuningButtonElement, selected: nextTab === 'tuning' },
-        { button: pauseDebugTabInventoryButtonElement, selected: nextTab === 'inventory' },
-        { button: pauseDebugTabLoadoutButtonElement, selected: nextTab === 'loadout' },
-        { button: pauseDebugTabControlsButtonElement, selected: nextTab === 'controls' }
-      ]
-      for (const entry of buttonState) {
-        if (!(entry.button instanceof HTMLButtonElement)) {
-          continue
-        } // end if tab button is unavailable
-        entry.button.setAttribute('aria-selected', entry.selected ? 'true' : 'false')
-      } // end for each tab button
-
-      const panelState = [
-        { panel: pauseDebugRuntimePanelElement, active: nextTab === 'runtime' },
-        { panel: pauseDebugEventsPanelElement, active: nextTab === 'events' },
-        { panel: pauseDebugDiagnosticsPanelElement, active: nextTab === 'diagnostics' },
-        { panel: pauseDebugTuningPanelElement, active: nextTab === 'tuning' },
-        { panel: pauseDebugInventoryPanelElement, active: nextTab === 'inventory' },
-        { panel: pauseDebugLoadoutPanelElement, active: nextTab === 'loadout' },
-        { panel: pauseDebugControlsPanelElement, active: nextTab === 'controls' }
-      ]
-      for (const entry of panelState) {
-        if (!(entry.panel instanceof HTMLElement)) {
-          continue
-        } // end if tab panel is unavailable
-        entry.panel.classList.toggle('active', entry.active)
-      } // end for each tab panel
+      pauseControlsCaptureActionId = null
+      for (const [button, id] of pauseDebugTabButtons) {
+        if (!button) continue
+        button.setAttribute('aria-selected', String(id === nextTab))
+        const panel = document.getElementById(button.getAttribute('aria-controls') ?? '')
+        panel?.classList.toggle('active', id === nextTab)
+      }
+      renderPlayerOverview(nextTab)
     } // end if tab changed
 
     if (nextTab === 'loadout' && (tabChanged || forceLoadoutRender)) {
@@ -3056,12 +2910,9 @@ function startTestMap(): void {
       renderPauseControlsTab()
     }
 
-    if (isPaused && !isConsoleOpen && !isNavigationMenuOpen && !isGarageModalOpen()) {
-      const focusTarget = nextTab === 'inventory'
-        ? (pauseOverlayMode === 'container-transfer' ? pauseCargoAnchorElement : pauseInventoryAnchorElement)
-        : (nextTab === 'loadout'
-            ? pauseLoadoutTitleElement
-            : (nextTab === 'diagnostics' ? pauseDebugDiagnosticsContentElement : pauseMenuAnchorElement))
+    if (toolsTabs.has(nextTab) && isPaused && !isConsoleOpen && !isNavigationMenuOpen && !isGarageModalOpen()) {
+      const focusTarget = nextTab === 'loadout' ? pauseLoadoutTitleElement
+        : nextTab === 'diagnostics' ? pauseDebugDiagnosticsContentElement : pauseMenuAnchorElement
       if (focusTarget instanceof HTMLElement) {
         accessibilityModeManager.enterUiMode(focusTarget)
       }
@@ -3753,6 +3604,7 @@ function startTestMap(): void {
   const pauseGame = async (): Promise<void> => {
     pauseOverlayMode = 'pause'
     activeContainerTransferId = null
+    setPauseDebugActiveTab('status')
     await enterPausedState(true)
   } // end function pauseGame
 
@@ -3917,19 +3769,41 @@ function startTestMap(): void {
     })
   } // end if close button exists
 
+  const largeText = document.getElementById('pauseLargeText')
+  largeText?.addEventListener('click', () => {
+    const enabled = document.getElementById('pausePanelDialog')?.classList.toggle('large-text')
+    largeText.setAttribute('aria-pressed', String(Boolean(enabled)))
+  })
+
   const pauseDebugTabButtons: Array<[HTMLButtonElement | null, PauseDebugTabId]> = [
+    [document.querySelector<HTMLButtonElement>('#pauseDebugTabStatusButton'), 'status'],
+    [document.querySelector<HTMLButtonElement>('#pauseDebugTabEquipmentButton'), 'equipment'],
     [pauseDebugTabRuntimeButtonElement instanceof HTMLButtonElement ? pauseDebugTabRuntimeButtonElement : null, 'runtime'],
     [pauseDebugTabEventsButtonElement instanceof HTMLButtonElement ? pauseDebugTabEventsButtonElement : null, 'events'],
     [pauseDebugTabDiagnosticsButtonElement instanceof HTMLButtonElement ? pauseDebugTabDiagnosticsButtonElement : null, 'diagnostics'],
     [pauseDebugTabTuningButtonElement instanceof HTMLButtonElement ? pauseDebugTabTuningButtonElement : null, 'tuning'],
     [pauseDebugTabInventoryButtonElement instanceof HTMLButtonElement ? pauseDebugTabInventoryButtonElement : null, 'inventory'],
+    [document.querySelector<HTMLButtonElement>('#pauseDebugTabMapButton'), 'map'],
     [pauseDebugTabLoadoutButtonElement instanceof HTMLButtonElement ? pauseDebugTabLoadoutButtonElement : null, 'loadout'],
-    [pauseDebugTabControlsButtonElement instanceof HTMLButtonElement ? pauseDebugTabControlsButtonElement : null, 'controls']
+    [pauseDebugTabControlsButtonElement instanceof HTMLButtonElement ? pauseDebugTabControlsButtonElement : null, 'controls'],
+    [document.querySelector<HTMLButtonElement>('#pauseDebugTabOptionsButton'), 'options']
   ]
   for (const [button, tabId] of pauseDebugTabButtons) {
     if (!button) {
       continue
     } // end if tab button missing
+    button.addEventListener('keydown', event => {
+      if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+      event.preventDefault()
+      const tabs = pauseDebugTabButtons.filter(([element]) => element && !element.hidden)
+      const current = tabs.findIndex(([element]) => element === button)
+      const offset = event.key === 'ArrowLeft' ? -1 : 1
+      const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : (current + offset + tabs.length) % tabs.length
+      const target = tabs[index]?.[0]
+      target?.click()
+      target?.focus()
+    })
     button.addEventListener('click', () => {
       if (button.hidden) return
       setPauseDebugActiveTab(tabId)
@@ -3979,8 +3853,8 @@ function startTestMap(): void {
   syncPauseTuningInputs()
   applyPauseDebugTuningValues()
   const toolsToggle = document.getElementById('pauseToolsToggle')
-  const toolsTabs = new Set<PauseDebugTabId>(['runtime', 'events', 'diagnostics', 'tuning'])
-  let previousPlayerTab: PauseDebugTabId = 'inventory'
+  const toolsTabs = new Set<PauseDebugTabId>(['runtime', 'events', 'diagnostics', 'tuning', 'loadout'])
+  let previousPlayerTab: PauseDebugTabId = 'status'
 
   // Switch groups only on explicit navigation. Live refresh must never move focus.
   const showPauseTools = (tools: boolean): void => {
@@ -4019,10 +3893,12 @@ function startTestMap(): void {
       event.stopImmediatePropagation()
     }
 
-    setControlBinding(pauseControlsCaptureActionId, event.code)
-    announceControlBindingAssigned(pauseControlsCaptureActionId, event.code)
+    const action = pauseControlsCaptureActionId
     pauseControlsCaptureActionId = null
+    if (event.code !== 'Escape') setControlBinding(action, event.code)
     renderPauseControlsTab()
+    document.getElementById('pauseControlBinding-' + action)?.focus()
+    if (event.code !== 'Escape') announceControlBindingAssigned(action, event.code)
   }, true)
 
   renderNavigationPoiMenu()
@@ -4038,7 +3914,7 @@ function startTestMap(): void {
     } // end if not menu toggle key or conflicting modal state
 
     event.preventDefault()
-    toggleNavigationMenu()
+    if (!isPaused || isNavigationMenuOpen) toggleNavigationMenu()
   })
 
   document.addEventListener('keydown', (event) => {
@@ -4105,6 +3981,10 @@ function startTestMap(): void {
 
     if (isPaused && toolsTabs.has(pauseDebugActiveTab)) {
       showPauseTools(false)
+      return
+    }
+    if (pauseOverlayMode === 'container-transfer') {
+      void closeContainerTransferOverlay()
       return
     }
     void togglePause()
@@ -9206,7 +9086,7 @@ return [
 
     if (input.toggleWorldMapPending) {
       input.toggleWorldMapPending = false
-      if (activeMeleeDash === null) {
+      if (!isPaused && activeMeleeDash === null) {
         isWorldMapVisible = !isWorldMapVisible
         worldMapOverlay.setVisible(isWorldMapVisible)
       }

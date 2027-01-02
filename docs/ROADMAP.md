@@ -357,7 +357,7 @@ Developer tools retain all existing functionality but no longer define the playe
 
 ## D1.3 Player Pause Shell
 
-Status: Not Started  
+Status: Implemented locally. See [keyboard checks](PAUSE_UI_AUDIT.md#d13-results).
 Priority: Critical  
 Dependencies: D1.2
 
